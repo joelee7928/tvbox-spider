@@ -1,0 +1,46 @@
+services:
+  tvbox-spider:
+    build: .
+    image: tvbox-spider:latest
+    container_name: tvbox-spider
+    restart: unless-stopped
+    environment:
+      # 服务对外通告的地址（写你宿主机/服务器的局域网 IP，例如 192.168.1.10；
+      # 也可以用 .env 里的 LAN_HOST 设置，或部署后在管理台「系统设置 → 公网访问地址」填写）
+      - LAN_HOST=${LAN_HOST:-127.0.0.1}
+      - PORT=8901
+      - CLIENT_HEADER_MODE=override
+      - DATA_DIR=/data
+      - HOME=/data
+      - TZ=Asia/Shanghai
+      - PYTHONUNBUFFERED=1
+      - AUTO_SCAN_INTERVAL=20
+      # 点播源巡检：仅在「每隔固定时长」模式下用作默认间隔（秒）；默认每天北京时间 03:00
+      - HEALTH_CHECK_INTERVAL=300
+      - HEALTH_CHECK_TIMEOUT=35
+      # 管理台初始密码（留空则首次启动随机生成并打印在容器日志中）
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      # 公网访问地址（可留空，之后在管理台里随时修改）
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-}
+      # 聚合播放列表（/json/clean.json、/m3u/clean.m3u）总采集预算与并发
+      - PLAYLIST_BUDGET=90
+      - PLAYLIST_TOTAL_BUDGET=25
+      - PLAYLIST_WORKERS=12
+      - PLAYLIST_ENTRIES_TTL=120
+      # 直播源线路检测：默认每天北京时间 03:00 自动检测（管理台可改频率，保存即生效，无需重启）
+      # LIVE_CHECK_INTERVAL 仅作为「每隔固定时长」模式的默认间隔（秒）
+      - LIVE_CHECK_INTERVAL=${LIVE_CHECK_INTERVAL:-3600}
+      - LIVE_CHECK_TIMEOUT=${LIVE_CHECK_TIMEOUT:-10}
+      - LIVE_DIRECT_TIMEOUT=${LIVE_DIRECT_TIMEOUT:-6}
+      - LIVE_PROXY=${LIVE_PROXY:-}
+      - LIVE_CHECK_WORKERS=${LIVE_CHECK_WORKERS:-16}
+      - LIVE_FAIL_THRESHOLD=${LIVE_FAIL_THRESHOLD:-3}
+      - LIVE_AUTO_CHECK=${LIVE_AUTO_CHECK:-1}
+      - LIVE_AUTO_REMOVE=${LIVE_AUTO_REMOVE:-1}
+    ports:
+      - "8901:8901"
+    volumes:
+      # 数据目录：注册表、外部源、订阅、设置、日志等
+      - ./data:/data
+      # 用户自定义 .py 站源插件目录（可选）
+      - ./custom_plugins:/data/plugins_user

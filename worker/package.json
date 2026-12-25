@@ -1,0 +1,11 @@
+{
+  "name": "tvbox-spider-worker",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "assets": "node sync-assets.mjs",
+    "test": "node test/worker.test.mjs",
+    "deploy": "node sync-assets.mjs && wrangler deploy",
+    "dev": "node sync-assets.mjs && wrangler dev"
+  }
+}

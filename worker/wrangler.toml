@@ -1,0 +1,37 @@
+# Cloudflare Workers 部署配置（不含任何源 / 密钥，可直接开源）
+# 首次使用：npx wrangler login && npx wrangler kv namespace create TVBOX_KV
+# 然后把返回的 id 填到下面，再执行：npx wrangler deploy
+name = "tvbox-spider"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+# ---------- 默认：KV 存储（简单，免费额度足够个人使用） ----------
+[[kv_namespaces]]
+binding = "KV"
+id = "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
+
+# ---------- 可选：改用 D1 存储（更稳，支持并发写；与 KV 二选一即可） ----------
+# 使用 D1 时请删掉上面的 [[kv_namespaces]]，取消下面注释，并执行 wrangler d1 execute tvbox-spider --file=schema/d1.sql --remote
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "tvbox-spider"
+# database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+
+[vars]
+# 初始管理密码：推荐 `npx wrangler secret put ADMIN_PASSWORD` 加密保存，不要写进仓库；
+# 未设置时首次启动会随机生成并打印到 wrangler tail 日志
+# ADMIN_PASSWORD = ""
+# 公网访问域名（可选，如 https://tv.example.com；也可在管理台「系统设置」里随时修改）
+PUBLIC_BASE_URL = ""
+
+# 直播源线路检测（可选，默认即下列值）：单线路超时（秒）/ 并发数 / 连续失败多少次自动删除线路
+LIVE_CHECK_TIMEOUT = "8"
+LIVE_CHECK_WORKERS = "8"
+LIVE_FAIL_THRESHOLD = "3"
+# 设为 "0" 时只标记失效、不自动删除
+LIVE_AUTO_REMOVE = "1"
+
+# 定时自动检测：UTC 19:00 = 北京时间次日 03:00（管理台「直播源」页可开关自动检测；
+# 如需修改 Workers 的执行时间点，请改下面的 crons 后重新 npx wrangler deploy）
+[triggers]
+crons = ["0 19 * * *"]
