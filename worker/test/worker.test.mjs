@@ -571,5 +571,33 @@ let pluginId = '';
   check('退出登录清除 Cookie', rl.status === 200 && /Max-Age=0/.test(rl.headers.get('set-cookie') || ''));
 }
 
+// ---------- 10. Base58 编码订阅 + api_site 字典 ----------
+{
+  const ALPH = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  const b58 = (buf) => {
+    let n = 0n;
+    for (const b of buf) n = n * 256n + BigInt(b);
+    let out = '';
+    while (n > 0n) { out = ALPH[Number(n % 58n)] + out; n /= 58n; }
+    for (const b of buf) { if (b === 0) out = '1' + out; else break; }
+    return out;
+  };
+  const cfg = { cache_time: 7200, api_site: {
+    'a.example.com': { name: '🎬爱奇艺', api: 'https://a.example.com/api.php/provide/vod' },
+    'b.example.com': { name: '🎬豆瓣资源', api: 'https://b.example.com/api.php/provide/vod' },
+  } };
+  const encoded = b58(new TextEncoder().encode(JSON.stringify(cfg)));
+  const r = await call(env, '/sources/import', {
+    method: 'POST', cookie: adminCookie, body: { content: encoded, filename: 'source.json', name: 'jin18' },
+  });
+  const j = await r.json();
+  const st = (j.source && j.source.stats) || {};
+  check('Base58 订阅导入成功且解析出 api_site 站点', r.status === 200 && j.ok && st.sites === 2, JSON.stringify(j).slice(0, 300));
+  check('源名 jin18 的 18 不误判为成人', r.status === 200 && st.adult === 0, JSON.stringify(st));
+  const rSub = await call(env, '/clean.json');
+  const jSub = await rSub.json();
+  check('Base58 导入的站点出现在纯净订阅中', rSub.status === 200 && jSub.sites.length >= 2 && jSub.sites.some(s => s.api === 'https://a.example.com/api.php/provide/vod'), JSON.stringify(jSub.sites.map(s => s.api)));
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

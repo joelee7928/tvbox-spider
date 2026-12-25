@@ -1816,7 +1816,34 @@ def _merge_cfg_extras(ctx, cfg, base_url):
             extras[key] = cfg.get(key)
 
 
+def _expand_site_dicts(cfg):
+    """兼容 api_site / web_site 字典形式（如 pz.v88.qzz.io 的订阅）。"""
+    if not isinstance(cfg, dict):
+        return cfg
+    sites = list(cfg.get("sites") or [])
+    for field in ("api_site", "api_sites", "web_site", "web_sites"):
+        d = cfg.get(field)
+        if not isinstance(d, dict):
+            continue
+        for k, v in d.items():
+            if not isinstance(v, dict):
+                continue
+            api = str(v.get("api") or v.get("url") or "").strip()
+            if not api:
+                continue
+            s = dict(v)
+            s.update({"key": str(v.get("key") or k), "name": str(v.get("name") or k).strip(),
+                      "api": api, "type": v.get("type", 1)})
+            sites.append(s)
+    if len(sites) == len(cfg.get("sites") or []):
+        return cfg
+    out = dict(cfg)
+    out["sites"] = sites
+    return out
+
+
 def _parse_json_into_ctx(ctx, cfg, base_url, prefix="", depth=0):
+    cfg = _expand_site_dicts(cfg)
     if not isinstance(cfg, dict):
         return
     sites = cfg.get("sites")
@@ -1907,6 +1934,30 @@ def _parse_txt_into_ctx(ctx, text, base_url, depth=0):
                            "quickSearch": 1, "filterable": 1}, "")
 
 
+_B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+
+def _decode_base58_subscription(text):
+    """TVBox 订阅常见的 Base58 编码（format=2 / base58），仅当解码结果可识别时返回明文。"""
+    s = str(text or "").lstrip("\ufeff").strip()
+    if len(s) < 40 or not all(c in _B58_ALPHABET for c in s):
+        return ""
+    n = 0
+    for ch in s:
+        n = n * 58 + _B58_ALPHABET.index(ch)
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    pad = len(s) - len(s.lstrip("1"))
+    out = b"\x00" * pad + raw
+    try:
+        dec = out.decode("utf-8").lstrip("\ufeff").strip()
+    except UnicodeDecodeError:
+        return ""
+    if not (dec.startswith("{") or dec.startswith("[") or dec.upper().startswith("#EXTM3U")
+            or "#genre#" in dec or "http://" in dec or "https://" in dec):
+        return ""
+    return dec
+
+
 def _detect_source_format(filename, text):
     fn = str(filename or "").lower()
     if fn.endswith(SCRIPT_EXTS):
@@ -1929,6 +1980,10 @@ def import_source_bytes(content, filename="", origin="file", url="", ua="", refe
     if len(content) > 30 * 1024 * 1024:
         raise ValueError("文件超过 30MB 限制")
     text = _decode_text(content)
+    decoded_b58 = _decode_base58_subscription(text)
+    if decoded_b58:
+        text = decoded_b58
+        content = text.encode("utf-8")
     fmt = _detect_source_format(filename, text)
     origin_key = url if (origin == "url" and url) else ("file:" + (filename or "upload"))
     src_id = group_id or _new_src_id(origin_key + "|" + str(len(content)))

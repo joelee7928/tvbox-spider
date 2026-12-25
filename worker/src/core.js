@@ -140,7 +140,9 @@ function normalizeSite(raw, ctx) {
   if (!site.key) site.key = 'k_' + hash8(name + '|' + api);
   const groupName = ctx.groupName || '';
   const hint = name + ' ' + (ctx.sourceName || groupName) + ' ' + api;
-  const adult = isAdultName(name + ' ' + (ctx.sourceName || '')) || !!ctx.forceAdult;
+  // 源名中的 18/91/51 常为编号（如 jin18），不据此判成人；仅在站点名中生效
+  const sourceLabel = asStr(ctx.sourceName || '').replace(/(?<!\d)(?:18|91|51)(?!\d)/g, '');
+  const adult = isAdultName(name) || isAdultName(sourceLabel) || !!ctx.forceAdult;
   let category = adult ? '成人' : detectCategory(name, hint);
   if (category === '成人' && !adult) category = '其他';
   return {
@@ -171,8 +173,31 @@ function normalizeParse(p) {
   return pickKeys(p, ['name', 'type', 'url', 'ext', 'header']);
 }
 
+// 部分订阅用 api_site / web_site 字典替代 sites 数组（如 pz.v88.qzz.io）
+function expandSiteDicts(cfg) {
+  if (!cfg || typeof cfg !== 'object') return cfg;
+  let sites = Array.isArray(cfg.sites) ? cfg.sites.slice() : [];
+  for (const field of ['api_site', 'api_sites', 'web_site', 'web_sites']) {
+    const dict = cfg[field];
+    if (!dict || typeof dict !== 'object' || Array.isArray(dict)) continue;
+    for (const [k, v] of Object.entries(dict)) {
+      if (!v || typeof v !== 'object') continue;
+      const api = asStr(v.api || v.url || '').trim();
+      if (!api) continue;
+      sites.push(Object.assign({}, v, {
+        key: asStr(v.key || k),
+        name: asStr(v.name || k).trim(),
+        api,
+        type: v.type === undefined ? 1 : v.type,
+      }));
+    }
+  }
+  return sites.length === (Array.isArray(cfg.sites) ? cfg.sites.length : 0) ? cfg : Object.assign({}, cfg, { sites });
+}
+
 // 解析单个 TVBox 配置对象，合入 acc
-function mergeTvboxConfig(cfg, acc, ctx) {
+function mergeTvboxConfig(rawCfg, acc, ctx) {
+  const cfg = expandSiteDicts(rawCfg);
   if (!cfg || typeof cfg !== 'object') return;
   const spider = asStr(cfg.spider || '').trim();
   if (spider && !acc.config.spider) acc.config.spider = spider;
@@ -255,12 +280,37 @@ function parseM3uContent(text, sourceName, acc) {
   }
 }
 
+// TVBox 订阅常见的 Base58 编码（format=2 / base58）；仅当解码结果为可识别订阅文本时才采用
+const B58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function decodeBase58Subscription(text) {
+  const s = String(text || '').replace(/^\uFEFF/, '').trim();
+  if (s.length < 40 || !/^[1-9A-HJ-NP-Za-km-z]+$/.test(s)) return '';
+  let n = 0n;
+  for (let i = 0; i < s.length; i++) {
+    const idx = B58_ALPHABET.indexOf(s[i]);
+    if (idx < 0) return '';
+    n = n * 58n + BigInt(idx);
+  }
+  const bytes = [];
+  while (n > 0n) { bytes.unshift(Number(n & 255n)); n >>= 8n; }
+  let pad = 0;
+  while (pad < s.length && s[pad] === '1') pad++;
+  const out = new Uint8Array(pad + bytes.length);
+  out.set(bytes, pad);
+  let dec = '';
+  try { dec = new TextDecoder('utf-8', { fatal: true }).decode(out).replace(/^\uFEFF/, '').trim(); }
+  catch (e) { return ''; }
+  if (!/^[{[]/.test(dec) && !/^#EXTM3U/i.test(dec) && !/[#genre#]|https?:\/\//i.test(dec)) return '';
+  return dec;
+}
+
 // 解析文本内容为「源分组」。返回 {group} 或 {repo:[{name,url}]}（多仓需调用方继续拉取）
 export function parseSourceText(text, opts = {}) {
   const filename = asStr(opts.filename || 'source.txt');
   const sourceName = asStr(opts.name || filename);
   const sourceId = opts.id || ('src_' + hash8(filename + '|' + sourceName + '|' + (opts.url || '') + '|' + text.length));
-  const trimmed = String(text || '').replace(/^\uFEFF/, '').trim();
+  const decoded = decodeBase58Subscription(text);
+  const trimmed = (decoded || String(text || '')).replace(/^\uFEFF/, '').trim();
   let format = 'txt', kind = 'txt';
   const lower = filename.toLowerCase();
   if (lower.endsWith('.m3u') || lower.endsWith('.m3u8') || /^#EXTM3U/i.test(trimmed)) {

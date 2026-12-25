@@ -441,6 +441,9 @@ async function handleSourceImport(request, ctx) {
     return errRes('缺少 url 或 content 参数');
   }
 
+  // Base58 编码订阅（如 format=2 / base58）先解码为明文再走统一解析
+  text = core.decodeBase58Subscription(text) || text;
+
   // ---- 直播源自动识别：M3U / TXT 直播列表直接归入「直播源」（按频道聚合多线路） ----
   const fmt = detectSourceFmt(filename, text);
   if (fmt !== 'json' && live.looksLikeLiveList(text, fmt)) {
