@@ -599,5 +599,84 @@ let pluginId = '';
   check('Base58 导入的站点出现在纯净订阅中', rSub.status === 200 && jSub.sites.length >= 2 && jSub.sites.some(s => s.api === 'https://a.example.com/api.php/provide/vod'), JSON.stringify(jSub.sites.map(s => s.api)));
 }
 
+// ---------- 11. HLS 广告过滤（Workers 版新增） ----------
+{
+  const M3U8 = [
+    '#EXTM3U', '#EXT-X-VERSION:3',
+    '#EXTINF:10.0,', 'seg0.ts',
+    '#EXT-X-DISCONTINUITY',
+    '#EXTINF:2.0,', 'https://cdn.example.com/ads/sponsor.ts',
+    '#EXTINF:10.0,', 'sub/index.m3u8',
+    '#EXT-X-KEY:METHOD=AES-128,URI="key.key"',
+    '#EXTINF:10.0,', 'seg2.ts', '',
+  ].join('\n');
+  const enc = s => Buffer.from(s).toString('base64url');
+  const PROXY = '/p/' + enc('https://cdn.example.com/live/master.m3u8');
+  const AD_B64 = enc('https://cdn.example.com/ads/sponsor.ts');
+
+  const g0 = await call(env, '/adfilter', { cookie: adminCookie });
+  const j0 = await g0.json();
+  check('广告过滤默认开启并带默认关键字', g0.status === 200 && j0.ok && j0.config.enabled === true &&
+    j0.config.strip_discontinuity === true && j0.default_keywords.includes('/ad/') && j0.custom_supported === false, JSON.stringify(j0.config));
+
+  const tp = await call(env, '/adfilter/test', { method: 'POST', cookie: adminCookie, body: { m3u8: M3U8 } });
+  const jt = await tp.json();
+  check('在线测试剔除广告切片与 DISCONTINUITY', tp.status === 200 && jt.ok &&
+    jt.stats.removed_segments === 1 && jt.stats.removed_discontinuity === 1 &&
+    !/sponsor/.test(jt.filtered) && /seg0\.ts/.test(jt.filtered), JSON.stringify(jt.stats));
+
+  const realFetch = globalThis.fetch;
+  let seenUrl = '';
+  globalThis.fetch = async (u) => {
+    seenUrl = String(u);
+    return new Response(M3U8, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl', 'Content-Length': String(M3U8.length) } });
+  };
+  try {
+    const rp = await call(env, PROXY);
+    const bp = await rp.text();
+    check('/p/ 代理 m3u8 并把分片重写为代理地址', rp.status === 200 && seenUrl === 'https://cdn.example.com/live/master.m3u8' &&
+      bp.includes(ORIGIN + '/p/' + enc('https://cdn.example.com/live/seg0.ts')) &&
+      bp.includes('URI="' + ORIGIN + '/p/' + enc('https://cdn.example.com/live/key.key') + '"'), bp.slice(0, 400));
+    check('默认规则在 /p/ 生效：广告切片与 DISCONTINUITY 被剔除',
+      !bp.includes(AD_B64) && !bp.includes('DISCONTINUITY'), bp.slice(0, 400));
+    check('重写后的 Content-Type 为 m3u8 且移除过期 Content-Length',
+      rp.headers.get('content-type').includes('mpegurl') && !rp.headers.get('content-length'), rp.headers.get('content-type'));
+
+    const rf = await call(env, PROXY + '?adblock=false');
+    const bf = await rf.text();
+    check('?adblock=false 关闭过滤并递归传递开关',
+      bf.includes(AD_B64) && bf.includes('DISCONTINUITY') && bf.includes('?adblock=false'), bf.slice(0, 400));
+
+    const gs = await call(env, '/adfilter', { cookie: adminCookie });
+    const js = await gs.json();
+    check('代理统计累计（requests / removed_segments）', js.stats.requests >= 2 && js.stats.removed_segments >= 1, JSON.stringify(js.stats));
+  } finally { globalThis.fetch = realFetch; }
+
+  const sv = await call(env, '/adfilter', { method: 'POST', cookie: adminCookie,
+    body: { enabled: false, strip_discontinuity: false, keywords: '/ads/,sponsor', short_clip_sec: 0 } });
+  const jsv = await sv.json();
+  check('保存广告过滤配置并按分隔符归一化关键字', sv.status === 200 && jsv.config.enabled === false &&
+    jsv.config.keywords.length === 2 && jsv.config.keywords.includes('sponsor') && jsv.config.version > 0, JSON.stringify(jsv.config));
+
+  const realFetch2 = globalThis.fetch;
+  globalThis.fetch = async () => new Response(M3U8, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
+  try {
+    const rd = await call(env, PROXY);
+    const bd = await rd.text();
+    check('关闭开关后 /p/ 保留广告切片', rd.status === 200 && bd.includes(AD_B64) && bd.includes('DISCONTINUITY'), bd.slice(0, 300));
+  } finally { globalThis.fetch = realFetch2; }
+
+  const ex = await call(env, '/config/export', { cookie: adminCookie });
+  const bundle = await ex.json();
+  check('配置导出包含 adfilter 规则', ex.status === 200 && bundle.adfilter && bundle.adfilter.enabled === false, JSON.stringify(bundle.adfilter));
+  const imp = await call(env, '/config/import', { method: 'POST', cookie: adminCookie,
+    body: { mode: 'merge', config: { schema: 'tvbox-spider-config', version: 1, adfilter: { enabled: true, keywords: ['sponsor'] } } } });
+  const ji = await imp.json();
+  const gi = await call(env, '/adfilter', { cookie: adminCookie });
+  const jgi = await gi.json();
+  check('配置导入恢复 adfilter 规则', imp.status === 200 && ji.summary.adfilter_applied === true && jgi.config.enabled === true &&
+    jgi.config.keywords.length === 1, JSON.stringify(jgi.config));
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

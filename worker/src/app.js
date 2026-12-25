@@ -4,6 +4,7 @@ import { createStore } from './store.js';
 import * as A from './auth.js';
 import * as core from './core.js';
 import * as live from './live.js';
+import * as adf from './adfilter.js';
 import { loginPage, appPage } from './ui.js';
 import { APP_CSS } from './assets.js';
 
@@ -58,7 +59,10 @@ async function openCtx(req, env) {
   if (!Array.isArray(liveSources)) liveSources = [];
   let liveConfig = await store.get('live_config', null);
   if (!liveConfig || typeof liveConfig !== 'object') liveConfig = {};
-  return { store, env: env || {}, settings, sources, subs, liveSources, liveConfig };
+  const adfilter = adf.normalizeConfig(await store.get('adfilter', null));
+  let adfStats = await store.get('adfilter_stats', null);
+  if (!adfStats || typeof adfStats !== 'object') adfStats = adf.emptyStats();
+  return { store, env: env || {}, settings, sources, subs, liveSources, liveConfig, adfilter, adfStats };
 }
 
 function envBase(env) {
@@ -180,6 +184,9 @@ export async function handleRequest(request, env) {
       if (lm && method === 'POST' && lm[2] === '/check') return handleLiveCheck(lm[1], ctx, url, baseOf(request, ctx));
       if (lm && method === 'POST' && lm[2] === '/refresh') return handleLiveRefresh(lm[1], ctx, baseOf(request, ctx));
     }
+    if (routePath === '/adfilter' && method === 'GET') return adfStateRes(ctx);
+    if (routePath === '/adfilter' && method === 'POST') return handleAdFilterSave(request, ctx);
+    if (routePath === '/adfilter/test' && method === 'POST') return handleAdFilterTest(request, ctx);
     if (routePath === '/plugins' && method === 'GET') return handlePlugins(ctx);
     if (routePath.startsWith('/plugins/') && routePath.endsWith('/category') && method === 'POST') {
       const id = decodeURIComponent(routePath.slice(9, -9));
@@ -869,6 +876,33 @@ async function handleLiveRefresh(sid, ctx, base) {
 }
 
 // ---------------------------------------------------------------------------
+// HLS 广告过滤配置（与 Docker 版 /adfilter 接口语义一致）
+// ---------------------------------------------------------------------------
+function adfStateRes(ctx) {
+  return jsonRes({
+    ok: true, config: ctx.adfilter, stats: ctx.adfStats,
+    custom_error: '', custom_supported: false,
+    default_keywords: adf.DEFAULT_KEYWORDS,
+  });
+}
+
+async function handleAdFilterSave(request, ctx) {
+  const body = (await readJson(request)) || {};
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return errRes('需要 JSON 对象', 400);
+  const cfg = adf.normalizeConfig(body, ctx.adfilter);
+  cfg.version = Math.floor(Date.now() / 1000);
+  ctx.adfilter = cfg;
+  await ctx.store.put('adfilter', cfg);
+  return adfStateRes(ctx);
+}
+
+async function handleAdFilterTest(request, ctx) {
+  const body = (await readJson(request)) || {};
+  const r = adf.filterM3u8(String(body.m3u8 || ''), ctx.adfilter, { force: true });
+  return jsonRes({ ok: true, filtered: r.text, stats: r.inc });
+}
+
+// ---------------------------------------------------------------------------
 // 解析接口 / 播放代理
 // ---------------------------------------------------------------------------
 function serveParse(request, url, ctx) {
@@ -901,6 +935,27 @@ async function serveProxy(request, url, target, ctx) {
   });
   out.set('Access-Control-Allow-Origin', '*');
   out.set('Cache-Control', 'no-store');
+
+  // m3u8 播放列表：按配置丢弃广告切片，并把分片 / 子列表 / 密钥 URI 重写为 /p/ 代理地址，
+  // 保证子请求继续走代理（防盗链头透传）且递归沿用同一 adblock 开关。
+  const adblock = adf.adblockEnabled(url);
+  const looksM3u8 = adf.isM3u8(target, up.headers.get('content-type'), '');
+  if (request.method !== 'HEAD' && up.ok && looksM3u8) {
+    let raw = '';
+    try { raw = await up.text(); } catch (e) { raw = ''; }
+    if (raw && raw.length <= MAX_FETCH_BYTES && /^\s*#EXTM3U/i.test(raw)) {
+      const r = adblock ? adf.filterM3u8(raw, ctx.adfilter)
+        : { text: raw, inc: { removed_segments: 0, removed_discontinuity: 0, bytes_saved: 0, custom: false } };
+      const body = adf.rewriteM3u8(r.text, target, baseOf(request, ctx), { adblock });
+      ctx.adfStats = adf.accumulate(ctx.adfStats, r.inc, raw, body);
+      try { await ctx.store.put('adfilter_stats', ctx.adfStats); } catch (e) { /* 统计失败不阻断播放 */ }
+      out.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      ['content-length', 'content-range', 'etag'].forEach(k => out.delete(k));
+      return new Response(body, { status: up.status, headers: out });
+    }
+    // URL 伪装成 .m3u8 但返回的不是播放列表：按原文本透传
+    return new Response(raw, { status: up.status, headers: out });
+  }
   return new Response(up.body, { status: up.status, headers: out });
 }
 
@@ -927,6 +982,7 @@ function handleConfigExport(ctx) {
   const bundle = core.buildConfigBundle({
     sources: ctx.sources, subscriptions: ctx.subs, live_sources: ctx.liveSources || [],
     live_config: ctx.liveConfig || {},
+    adfilter: ctx.adfilter,
     settings: { public_base_url: ctx.settings.public_base_url || '', cat_overrides: ctx.settings.cat_overrides || {} },
   });
   const d = new Date();
@@ -968,6 +1024,7 @@ async function handleConfigImport(request, ctx) {
       at: Math.floor(Date.now() / 1000),
       data: core.buildConfigBundle({
         sources: ctx.sources, subscriptions: ctx.subs, live_sources: ctx.liveSources || [],
+        adfilter: ctx.adfilter,
         settings: { public_base_url: ctx.settings.public_base_url || '', cat_overrides: ctx.settings.cat_overrides || {} },
       }),
     });
@@ -977,6 +1034,7 @@ async function handleConfigImport(request, ctx) {
   try {
     result = core.importConfigBundle({
       sources: ctx.sources, subscriptions: ctx.subs, live_sources: ctx.liveSources || [],
+      adfilter: ctx.adfilter,
       settings: Object.assign({}, ctx.settings, {
         public_base_url: ctx.settings.public_base_url || '',
         cat_overrides: ctx.settings.cat_overrides || {},
@@ -995,6 +1053,7 @@ async function handleConfigImport(request, ctx) {
   await ctx.store.put('subscriptions', ctx.subs);
   await ctx.store.put('live_sources', ctx.liveSources);
   await ctx.store.put('live_config', ctx.liveConfig);
+  if (st.adfilter) { ctx.adfilter = st.adfilter; await ctx.store.put('adfilter', ctx.adfilter); }
   await A.setSettings(ctx.store, ctx.settings);
   return jsonRes({ ok: true, summary: Object.assign({}, result.summary, { base: baseOf(request, ctx) }) });
 }

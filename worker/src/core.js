@@ -660,6 +660,14 @@ function uniqueKey(raw, s, groupName, seenKeys) {
 export const CONFIG_SCHEMA = 'tvbox-spider-config';
 export const CONFIG_VERSION = 1;
 
+// HLS 广告过滤默认配置（与 Docker 版 adfilter.py / MoonTVPlus 一致）
+export const DEFAULT_AD_KEYWORDS = [
+  'sponsor', '/ad/', '/ads/', 'advert', 'advertisement', '/adjump', 'redtraffic',
+];
+export function defaultAdConfig() {
+  return { enabled: true, strip_discontinuity: true, keywords: DEFAULT_AD_KEYWORDS.slice(), short_clip_sec: 0, version: 0 };
+}
+
 export function buildConfigBundle(state) {
   const settings = state.settings || {};
   return {
@@ -670,6 +678,7 @@ export function buildConfigBundle(state) {
     subscriptions: state.subscriptions || [],
     live_sources: state.live_sources || [],
     live_config: state.live_config || {},
+    adfilter: state.adfilter || defaultAdConfig(),
   };
 }
 
@@ -813,8 +822,18 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   const liveConfig = m === 'replace'
     ? Object.assign({}, inLiveCfg)
     : Object.assign({}, state.live_config || {}, inLiveCfg);
+  // 广告过滤配置：Docker 版导出的 adfilter 为 {config:{...}}，Workers 版为扁平 config；两者都兼容。
+  const rawAdf = bundle.adfilter && typeof bundle.adfilter === 'object'
+    ? (bundle.adfilter.config && typeof bundle.adfilter.config === 'object' ? bundle.adfilter.config : bundle.adfilter)
+    : null;
+  let adfilter = state.adfilter || defaultAdConfig();
+  if (rawAdf) {
+    adfilter = m === 'replace' ? Object.assign(defaultAdConfig(), rawAdf)
+      : Object.assign(defaultAdConfig(), state.adfilter || {}, rawAdf);
+  }
+  if (adfilter.custom_code) delete adfilter.custom_code; // Workers 不支持执行自定义代码
   return {
-    state: Object.assign({}, state, { sources, subscriptions: subs, settings, live_sources: liveSources, live_config: liveConfig }),
-    summary: Object.assign(summary, { total_sources: sources.length, total_subscriptions: subs.length, total_live_sources: liveSources.length }),
+    state: Object.assign({}, state, { sources, subscriptions: subs, settings, live_sources: liveSources, live_config: liveConfig, adfilter }),
+    summary: Object.assign(summary, { total_sources: sources.length, total_subscriptions: subs.length, total_live_sources: liveSources.length, adfilter_applied: !!rawAdf }),
   };
 }

@@ -51,6 +51,7 @@ export function appPage(base, css) {
     ['import', '导入站源', '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>', ''],
     ['custom', '自定义订阅', '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>', '<em class="ncount" id="navSub">0</em>'],
     ['backup', '配置备份', '<path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>', ''],
+    ['adfilter', '广告过滤', '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>', ''],
     ['settings', '系统设置', '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.14.36.4.67.73.89.3.2.65.31 1 .31H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', ''],
   ].map(x => `<a class="nav-item" href="#${x[0]}" data-view="${x[0]}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${x[2]}</svg><span>${x[1]}</span>${x[3]}</a>`).join('');
 
@@ -291,6 +292,38 @@ export function appPage(base, css) {
     </div>
   </section>
 
+  <!-- HLS 广告过滤 -->
+  <section class="view" id="view-adfilter">
+    <div class="panel">
+      <h2>HLS 广告过滤 <span class="mini blue">Workers 版</span></h2>
+      <p class="hint">点播 m3u8 经 <code>/p/</code> 代理返回前执行去广告：命中关键字的切片连同 <code>#EXTINF</code> 一起丢弃，并移除 <code>#EXT-X-DISCONTINUITY</code>；分片与子 m3u8 自动重写为代理地址，递归保持同一规则。对 TVBox 客户端透明，无需改动播放源。需要临时关闭可对播放地址追加 <code>?adblock=false</code>。</p>
+      <div class="switches">
+        <label class="switch"><input type="checkbox" id="adfEnabled" checked><span class="slider"></span><span>启用广告过滤</span></label>
+        <label class="switch"><input type="checkbox" id="adfStrip" checked><span class="slider"></span><span>移除 #EXT-X-DISCONTINUITY</span></label>
+        <label class="field-inline">极短切片阈值（秒，0=关闭）<input type="number" id="adfShort" min="0" step="0.5" value="0" style="width:100px"></label>
+      </div>
+      <div class="adf-grid">
+        <div><p class="hint" style="margin:0 0 6px">广告关键字（每行一个，不区分大小写，默认与 MoonTVPlus 一致）</p>
+          <textarea id="adfKeywords" rows="8" placeholder="sponsor&#10;/ad/&#10;/ads/&#10;advertisement"></textarea></div>
+        <div><p class="hint" style="margin:0 0 6px">版本说明</p>
+          <div class="panel-sub"><p class="hint" style="margin:0">Cloudflare Workers 运行时禁止动态执行代码（eval / new Function），因此本版不提供 Docker 版的「自定义 Python 去广告代码」，改为等价的关键字 / 极短切片 / DISCONTINUITY 规则配置。配置会随「配置备份」一起导出与导入，与 Docker 版导出的 <code>adfilter</code> 字段兼容。</p></div></div>
+      </div>
+      <div class="row">
+        <button class="btn primary" onclick="saveAdFilter()">保存并立即生效</button>
+        <button class="btn ghost" onclick="loadAdf()">刷新统计</button>
+        <span class="msg" id="adfMsg" style="margin:0"></span>
+      </div>
+      <div class="adf-stats" id="adfStats"></div>
+      <div class="panel-sub">
+        <h3>在线测试</h3>
+        <p class="hint" style="margin:0 0 6px">粘贴一段 m3u8 文本，验证过滤结果（忽略全局开关）</p>
+        <textarea class="code" id="adfTestInput" rows="5" placeholder="#EXTM3U&#10;#EXTINF:10.0,&#10;https://cdn.example.com/seg0.ts&#10;#EXTINF:15.0,&#10;https://cdn.example.com/ad/seg1.ts"></textarea>
+        <div class="row"><button class="btn ghost" onclick="testAdFilter()">测试过滤</button><span class="msg" id="adfTestMsg" style="margin:0"></span></div>
+        <textarea class="code" id="adfTestOut" rows="5" placeholder="过滤结果将显示在这里" readonly></textarea>
+      </div>
+    </div>
+  </section>
+
   <section class="view" id="view-settings">
     <div class="two-col">
       <div class="panel">
@@ -359,6 +392,7 @@ var VIEW_META = {
   live: ['直播源', '添加网络 / 本地直播源，检测可用性并自动清理失效线路，按频道生成多源订阅'],
   custom: ['自定义订阅', '勾选站源生成专属订阅地址'],
   backup: ['配置备份', '导出 / 导入全部配置'],
+  adfilter: ['HLS 广告过滤', '按关键字剔除 m3u8 广告切片，在线测试过滤规则'],
   settings: ['系统设置', '公网访问地址与管理台登录密码']
 };
 var CUR_VIEW = 'sources', CUR_CAT = 'all', S = {plugins: [], sources: [], subs: [], settings: {}, currentBase: BASE};
@@ -407,6 +441,7 @@ function showView(name) {
   document.title = VIEW_META[name][0] + ' · TVBox 代理（Workers）';
   if (name === 'custom') { renderPicker(); pickCount(); }
   if (name === 'live') loadLive();
+  if (name === 'adfilter') loadAdf();
   window.scrollTo(0, 0);
 }
 function initView() { var hh = (location.hash || '').replace('#', ''); showView(VIEW_META[hh] ? hh : 'sources'); }
@@ -995,6 +1030,54 @@ async function changePassword() {
 async function logout() { try { await fetch('/api/auth/logout', { method: 'POST' }); } catch (e) {} location.href = '/'; }
 
 /* ---------- 加载 ---------- */
+/* ---------- HLS 广告过滤 ---------- */
+function renderAdfStats(s) {
+  s = s || {};
+  var items = [['代理 m3u8 请求', s.requests], ['触发过滤', s.filtered_requests],
+               ['丢弃广告切片', s.removed_segments], ['去 DISCONTINUITY', s.removed_discontinuity],
+               ['节省字节', s.bytes_saved]];
+  var el = document.getElementById('adfStats');
+  if (el) el.innerHTML = items.map(function (x) {
+    return '<span><i>' + x[0] + '</i><b>' + (x[1] || 0) + '</b></span>';
+  }).join('');
+}
+async function loadAdf() {
+  try {
+    var j = await api('/adfilter');
+    var c = j.config || {};
+    document.getElementById('adfEnabled').checked = c.enabled !== false;
+    document.getElementById('adfStrip').checked = c.strip_discontinuity !== false;
+    document.getElementById('adfShort').value = c.short_clip_sec || 0;
+    document.getElementById('adfKeywords').value = (c.keywords || j.default_keywords || []).join('\n');
+    renderAdfStats(j.stats);
+  } catch (e) { toast('加载广告过滤配置失败：' + e.message, 'bad'); }
+}
+async function saveAdFilter() {
+  var body = {
+    enabled: document.getElementById('adfEnabled').checked,
+    strip_discontinuity: document.getElementById('adfStrip').checked,
+    short_clip_sec: parseFloat(document.getElementById('adfShort').value || '0') || 0,
+    keywords: document.getElementById('adfKeywords').value.split(/[\r\n,;]+/).map(function (s) { return s.trim(); }).filter(Boolean)
+  };
+  try {
+    var j = await api('/adfilter', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    setMsg('adfMsg', 'ok', '已保存，规则立即生效');
+    renderAdfStats(j.stats);
+    toast('广告过滤规则已生效', 'ok');
+  } catch (e) { setMsg('adfMsg', 'bad', h(e.message)); toast(e.message, 'bad'); }
+}
+async function testAdFilter() {
+  try {
+    var j = await api('/adfilter/test', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ m3u8: document.getElementById('adfTestInput').value, source: 'test' })
+    });
+    document.getElementById('adfTestOut').value = j.filtered || '';
+    var st = j.stats || {};
+    setMsg('adfTestMsg', 'ok', '丢弃切片 ' + (st.removed_segments || 0) + ' 个 · 去 DISCONTINUITY ' + (st.removed_discontinuity || 0) + ' 行');
+  } catch (e) { setMsg('adfTestMsg', 'bad', h(e.message)); }
+}
+
 async function loadAll(manual) {
   try {
     var res = await Promise.all([api('/plugins'), api('/sources'), api('/subscriptions'), api('/settings')]);
