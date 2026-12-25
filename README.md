@@ -22,6 +22,7 @@
 | **自定义订阅** | 勾选任意站源生成专属链接，可指定 `spider.jar` |
 | **直播源（IPTV）** | 导入 M3U / TXT 直播清单，同名频道跨源合并多线路；清单拉取与线路探测均支持直连 + 代理双通道，失效自动清理 |
 | **直播订阅整合** | 输出独立 M3U / TXT / JSON 与分组、频道多源链接，并自动追加到 TVBox 订阅的 `lives` |
+| **HLS 广告过滤** | m3u8 经播放代理返回前按关键字丢弃广告切片、移除 `#EXT-X-DISCONTINUITY`，分片与子列表递归重写到代理；管理台可配置规则并在线测试，播放地址追加 `?adblock=false` 可临时关闭 |
 | **统一巡检计划** | 点播源与直播源分别设置频率（默认每天北京时间 03:00，支持每日定时 / 固定间隔 / 关闭） |
 | **配置导出 / 导入** | 一键打包源、订阅、直播源与设置为 JSON，支持合并 / 覆盖与 Docker ↔ Workers 迁移 |
 | **管理台密码** | PBKDF2 加盐哈希 + HMAC HttpOnly Cookie，改密踢出其他设备，登录限速 |
@@ -320,7 +321,9 @@ crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 ## 四、配置文件导出 / 导入
 
 - 导出：管理台「配置备份 → 导出配置文件」或 `GET /config/export`（需登录），得到 `tvbox-spider-config-<时间>.json`。
-- 内容：`schema=tvbox-spider-config`、`version=1`、`settings`（公网地址 / 分类覆盖）、`sources`、`subscriptions`、`live_sources`（直播源及其频道 / 线路健康状态）、`live_config`（直播检测代理 / 并发 / 超时）、`inspect_config`（点播源 / 直播源巡检计划）；Docker 版还包含 `registry`、`state`、`files`（`plugins_user` 下的 `.py` 插件 base64）与 `adfilter`。**不会导出密码哈希与会话密钥。**
+- 内容：`schema=tvbox-spider-config`、`version=1`、`settings`（公网地址 / 分类覆盖）、`sources`、`subscriptions`、`live_sources`（直播源及其频道 / 线路健康状态）、`live_config`（直播检测代理 / 并发 / 超时）、`inspect_config`（点播源 / 直播源巡检计划）、`adfilter`（广告过滤规则，双端通用）；Docker 版额外包含 `registry`、`state`、`files`（`plugins_user` 下的 `.py` 插件 base64）。**不会导出密码哈希与会话密钥。**
+
+> 广告过滤规则在 Docker 版可用自定义 Python 代码扩展；Cloudflare Workers 运行时禁止动态执行代码，因此 Workers 版仅提供关键字 / 极短切片 / `#EXT-X-DISCONTINUITY` 规则配置，其余行为一致。
 - 导入：`POST /config/import`（multipart：`file` + `mode=merge|replace`，或直接 POST JSON）。`merge` 只补充不存在的源 / 订阅 / 直播源（直播源按 id 与网络地址去重）；`replace` 完全替换。导入前自动备份当前配置。
 - Docker ↔ Workers：Workers 版可直接导入 Docker 版导出的配置，自动迁移透传站（client）、外部 API 站（api）、直播站（live_ref / 自建 m3u 直播），并在结果里告知跳过了多少个 `.py` 站点。
 
@@ -349,6 +352,7 @@ tvbox-spider/
     │   ├── app.js         # 路由 / 登录 / 订阅 / 配置导入导出 / 代理
     │   ├── core.js        # 源解析、订阅生成（含 Android 4.x）、配置导入导出
     │   ├── live.js        # 直播源（Workers 版）：解析 / 聚合 / 线路探测与自动清理 / 订阅渲染
+    │   ├── adfilter.js    # HLS 广告过滤（Workers 版）：规则过滤 + m3u8 代理重写
     │   ├── auth.js        # WebCrypto PBKDF2 + HMAC 会话
     │   ├── store.js       # KV / D1 存储适配
     │   ├── ui.js          # 登录页 + 管理台单页
