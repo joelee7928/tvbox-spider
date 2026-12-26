@@ -484,11 +484,17 @@ function toAndroid4x(out) {
     if (!ns.name) ns.name = ns.key;
     return ns;
   });
-  const lives = (out.lives || []).map(lv => {
-    const nl = {};
-    A4_LIVE_KEYS.forEach(k => { if (lv[k] !== undefined && lv[k] !== null && lv[k] !== '') nl[k] = lv[k]; });
-    return nl;
-  }).filter(lv => lv.name && lv.url);
+  // 直播：老 TVBox（takagen99/Box / OLD-TV 等）的 ApiConfig 用「!lives.contains("type")」决定是否
+  // 走原生 loadLives 渲染频道。含 type 会命中 FongMi 分支，只生成【无频道】的占位 group → 列表空。
+  // 故 A4 直播统一输出原生嵌套格式：[{ group, channels:[{ name, urls:[...] }] }]，不出现 type 等键。
+  const lives = [];
+  const lvList = (out.lives || []).filter(lv => lv.name && lv.url);
+  if (lvList.length) {
+    lives.push({
+      group: '直播',
+      channels: lvList.map(lv => ({ name: lv.name, urls: [lv.url] })),
+    });
+  }
   const parses = (out.parses || []).map(p => {
     const np = {};
     A4_PARSE_KEYS.forEach(k => { if (p[k] !== undefined && p[k] !== null && p[k] !== '') np[k] = p[k]; });

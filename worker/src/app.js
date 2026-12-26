@@ -176,6 +176,9 @@ export async function handleRequest(request, env) {
     if (routePath === '/api/auth/password' && method === 'POST') return handleChangePassword(request, url, ctx);
     if (routePath === '/live_sources' && method === 'GET') return handleLiveList(ctx, baseOf(request, ctx));
     if (routePath === '/live_sources' && method === 'POST') return handleLiveAdd(request, ctx, baseOf(request, ctx));
+    if (routePath === '/live_sources' && method === 'DELETE') return handleLiveClear(ctx, baseOf(request, ctx));
+    if (routePath === '/live_sources/batch_delete' && method === 'POST') return handleLiveBatchDelete(request, ctx, baseOf(request, ctx));
+    if (routePath === '/live_sources/refresh_all' && method === 'POST') return handleLiveRefreshAll(ctx, baseOf(request, ctx));
     if (routePath === '/live_sources/check_all' && method === 'POST') return handleLiveCheckAll(ctx, url, baseOf(request, ctx));
     if (routePath === '/live_sources/config' && method === 'POST') return handleLiveConfig(request, ctx, baseOf(request, ctx));
     if (routePath.startsWith('/live_sources/')) {
@@ -196,6 +199,8 @@ export async function handleRequest(request, env) {
     if (routePath === '/sources' && method === 'GET') {
       return jsonRes({ ok: true, sources: ctx.sources.map(core.summarizeSource), total: ctx.sources.length });
     }
+    if (routePath === '/sources' && method === 'DELETE') return handleSourceClear(ctx);
+    if (routePath === '/sources/batch_delete' && method === 'POST') return handleSourceBatchDelete(request, ctx);
     if (routePath === '/sources/import' && method === 'POST') return handleSourceImport(request, ctx);
     if (routePath.startsWith('/sources/') && method === 'DELETE') {
       const id = decodeURIComponent(routePath.slice(9));
@@ -507,6 +512,25 @@ async function handleSourceDelete(id, ctx) {
   return jsonRes({ ok: true, total: list.length });
 }
 
+async function handleSourceBatchDelete(request, ctx) {
+  const j = (await readJson(request)) || {};
+  const ids = Array.isArray(j.ids) ? j.ids.map(String) : [];
+  if (!ids.length) return errRes('请勾选要删除的外部源', 400);
+  const set = new Set(ids);
+  const list = ctx.sources.filter(x => !set.has(String(x.id)));
+  const removed = ctx.sources.length - list.length;
+  ctx.sources = list;
+  await ctx.store.put('sources', list);
+  return jsonRes({ ok: true, removed, total: list.length });
+}
+
+async function handleSourceClear(ctx) {
+  const removed = ctx.sources.length;
+  ctx.sources = [];
+  await ctx.store.put('sources', []);
+  return jsonRes({ ok: true, removed, total: 0 });
+}
+
 async function handleSourceRefresh(id, ctx) {
   const old = ctx.sources.find(x => x.id === id);
   if (!old) return errRes('外部源不存在：' + id, 404);
@@ -651,6 +675,7 @@ function liveCfg(ctx) {
     threshold: num('LIVE_FAIL_THRESHOLD', 3),
     auto_remove: String(env.LIVE_AUTO_REMOVE === undefined ? '1' : env.LIVE_AUTO_REMOVE).toLowerCase() !== '0',
     auto_check: saved.auto_check === true,
+    auto_refresh: saved.auto_refresh !== false,
     schedule_mode: mode, check_time: checkTime, interval_seconds: interval,
     timezone: 'Asia/Shanghai',
     // 定时计划由 wrangler.toml 的 crons 决定（默认 UTC 19:00 = 北京时间 03:00）
@@ -737,6 +762,7 @@ async function handleLiveConfig(request, ctx, base) {
     }
   }
   if (j.auto_check !== undefined) cfg.auto_check = j.auto_check !== false && j.auto_check !== '0' && j.auto_check !== 'false';
+  if (j.auto_refresh !== undefined) cfg.auto_refresh = j.auto_refresh !== false && j.auto_refresh !== '0' && j.auto_refresh !== 'false';
   if (j.schedule_mode !== undefined) {
     if (!['daily', 'interval'].includes(String(j.schedule_mode))) return errRes('检测频率模式仅支持 daily 或 interval', 400);
     cfg.schedule_mode = String(j.schedule_mode);
@@ -756,19 +782,25 @@ async function handleLiveConfig(request, ctx, base) {
   return liveStateRes(ctx, base, { saved: true });
 }
 
-// Cron Triggers 入口：按 wrangler.toml 的 crons 执行，是否检测由管理台的 auto_check 决定
+// Cron Triggers 入口：按 wrangler.toml 的 crons 执行（默认每天北京时间 03:00）
+// 1) 定时刷新全部网络直播源清单（auto_refresh，默认开启，与健康检测解耦）
+// 2) 仅当勾选 auto_check 时才执行线路可用性探测
 export async function handleScheduled(env) {
   const store = createStore(env || {});
   let liveConfig = await store.get('live_config', {});
   if (!liveConfig || typeof liveConfig !== 'object') liveConfig = {};
-  if (liveConfig.auto_check === false) return { skipped: true };
   let liveSources = await store.get('live_sources', []);
   if (!Array.isArray(liveSources) || !liveSources.length) return { skipped: true };
   const settings = await A.ensureSettings(store, env || {}, s => A.setSettings(store, s));
   const ctx = { store, env: env || {}, settings, sources: [], subs: [], liveSources, liveConfig };
-  const r = await live.checkAll(liveSources, liveCheckOpts(ctx, new URL('https://localhost/')));
-  await saveLiveItems(ctx, r.items);
-  return r.summary;
+  let out = {};
+  if (liveConfig.auto_refresh !== false) out = await refreshAllLiveSources(ctx);
+  if (liveConfig.auto_check === true) {
+    const r = await live.checkAll(ctx.liveSources, liveCheckOpts(ctx, new URL('https://localhost/')));
+    await saveLiveItems(ctx, r.items);
+    out.check = r.summary;
+  }
+  return Object.keys(out).length ? out : { skipped: true };
 }
 
 async function saveLiveItems(ctx, items) {
@@ -827,6 +859,23 @@ async function handleLiveDelete(sid, ctx, base) {
   return liveStateRes(ctx, base);
 }
 
+async function handleLiveBatchDelete(request, ctx, base) {
+  const j = (await readJson(request)) || {};
+  const ids = Array.isArray(j.ids) ? j.ids.map(String) : [];
+  if (!ids.length) return errRes('请勾选要删除的直播源', 400);
+  const set = new Set(ids);
+  const items = ctx.liveSources || [];
+  const kept = items.filter(x => !set.has(String(x.id)));
+  await saveLiveItems(ctx, kept);
+  return liveStateRes(ctx, base, { removed: items.length - kept.length });
+}
+
+async function handleLiveClear(ctx, base) {
+  const removed = (ctx.liveSources || []).length;
+  await saveLiveItems(ctx, []);
+  return liveStateRes(ctx, base, { removed });
+}
+
 function liveCheckOpts(ctx, url) {
   const c = liveCfg(ctx);
   const force = ['1', 'true'].includes(String(url.searchParams.get('force') || '').toLowerCase());
@@ -853,29 +902,53 @@ async function handleLiveCheckAll(ctx, url, base) {
   }
 }
 
+async function refreshOneLive(old) {
+  const text = await fetchRemoteText(old.url, old.ua, old.referer);
+  const r = live.addLiveText([], text, {
+    filename: old.filename || basenameOf(old.url, 'live.m3u'), name: old.name, origin: 'url', url: old.url,
+    ua: old.ua || '', referer: old.referer || '', imported_at: old.imported_at,
+  });
+  const fresh = live.mergeHealth(old, r.item);
+  fresh.id = old.id; // 保持原 id，避免刷新后订阅链接变化
+  return fresh;
+}
+
+async function refreshAllLiveSources(ctx) {
+  const items = ctx.liveSources || [];
+  const targets = items.filter(x => x.origin === 'url' && /^https?:\/\//i.test(x.url || ''));
+  const res = { refreshed: 0, refresh_ok: 0, refresh_failed: 0, errors: [] };
+  for (const old of targets) {
+    res.refreshed++;
+    try {
+      const fresh = await refreshOneLive(old);
+      const idx = items.findIndex(x => x.id === old.id);
+      if (idx >= 0) items[idx] = fresh;
+      res.refresh_ok++;
+    } catch (e) {
+      res.refresh_failed++;
+      res.errors.push(String(old.name || old.url || old.id) + ': ' + (e && e.message ? e.message : String(e)));
+    }
+  }
+  if (res.refreshed) await saveLiveItems(ctx, items);
+  return res;
+}
+
 async function handleLiveRefresh(sid, ctx, base) {
   const old = (ctx.liveSources || []).find(x => x.id === sid);
   if (!old) return errRes('直播源不存在', 404);
   if (old.origin !== 'url' || !/^https?:\/\//i.test(old.url || '')) return errRes('本地导入的直播源无法刷新，请重新导入文件', 400);
   try {
-    const text = await fetchRemoteText(old.url, old.ua, old.referer);
-    const r = live.addLiveText(ctx.liveSources || [], text, {
-      filename: old.filename || basenameOf(old.url, 'live.m3u'), name: old.name, origin: 'url', url: old.url,
-      ua: old.ua || '', referer: old.referer || '', imported_at: old.imported_at,
-    });
-    const fresh = live.mergeHealth(old, r.item);
-    if (fresh.id !== old.id) {
-      // 极端情况下 id 变化（正常同 url 同名会复用原 id），保持原 id 以免订阅链接变化
-      fresh.id = old.id;
-      r.items = r.items.map(x => (x === r.item ? fresh : x));
-    } else {
-      r.items = r.items.map(x => (x.id === old.id ? fresh : x));
-    }
-    await saveLiveItems(ctx, r.items);
+    const fresh = await refreshOneLive(old);
+    await saveLiveItems(ctx, (ctx.liveSources || []).map(x => (x.id === old.id ? fresh : x)));
     return liveStateRes(ctx, base, { live_source: live.summary(fresh) });
   } catch (e) {
     return errRes('刷新失败：' + (e && e.message ? e.message : e), 400);
   }
+}
+
+async function handleLiveRefreshAll(ctx, base) {
+  const r = await refreshAllLiveSources(ctx);
+  return liveStateRes(ctx, base, r);
 }
 
 // ---------------------------------------------------------------------------

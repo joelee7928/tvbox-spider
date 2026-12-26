@@ -162,7 +162,7 @@ let pluginId = '';
   check('/a4/clean.json 输出 Android 4.x 精简结构且只保留 HTTP API 站', ra4.status === 200 && isA4(ja4) && ja4.sites.length === 2 && ja4.spider === '', JSON.stringify(ja4).slice(0, 240));
   check('4.x 剔除 csp_/脚本站，站点仅保留低版本字段且 type=1', ja4.sites.every(s => Object.keys(s).every(k => A4_KEYS.includes(k)) && s.type === 1 && /^https?:\/\//i.test(s.api)), JSON.stringify(ja4.sites).slice(0, 240));
   check('4.x 不含 rules/dns/hostlist', !('rules' in ja4) && !('dns' in ja4) && !('hostlist' in ja4));
-  check('4.x lives 仅保留 name/type/url/playerType/ua/epg/logo', (ja4.lives || []).every(l => Object.keys(l).every(k => ['name', 'type', 'url', 'playerType', 'ua', 'epg', 'logo'].includes(k))));
+  check('4.x lives 为原生嵌套格式（group+channels，无 type 键），命中原生 loadLives', (ja4.lives || []).every(l => l.group === '直播' && Array.isArray(l.channels) && !('type' in l) && l.channels.every(c => c.name && Array.isArray(c.urls))));
 
   const rq = await call(env, '/clean.json?client=a4');
   const jq = await rq.json();
@@ -448,12 +448,16 @@ let pluginId = '';
     check('/clean.json lives 自动整合直播分组链接', rsub.status === 200 && lvMap['央视'] && lvMap['央视'].url.endsWith('/live/group/' + lg['央视'].key + '.m3u') && lvMap['央视'].type === 0 && lvMap['央视'].playerType === 1 && lvMap['央视'].url.startsWith(ORIGIN), JSON.stringify(jsub.lives).slice(0, 300));
     const ra4 = await call(env, '/a4/clean.json');
     const ja4 = await ra4.json();
-    const A4_LIVE = ['name', 'type', 'url', 'playerType', 'ua', 'epg', 'logo'];
-    check('Android 4.x 订阅同样整合直播且字段合法', (ja4.lives || []).some(l => l.name === '央视') && ja4.lives.every(l => Object.keys(l).every(k => A4_LIVE.includes(k))), JSON.stringify(ja4.lives).slice(0, 240));
-    const a4Live = (ja4.lives || []).find(l => l.name === '央视');
-    check('Android 4.x 直播 lives URL 使用 /a4/ 前缀', a4Live && a4Live.url.includes('/a4/live/group/'), JSON.stringify(a4Live && a4Live.url));
-    const a4Grp = await call(env, a4Live ? new URL(a4Live.url).pathname : '/a4/live/group/none.m3u');
-    check('/a4/live/group/<key>.m3u 可直接拉取', a4Grp.status === 200 && (await a4Grp.text()).includes('CCTV1'));
+    const a4Lives = ja4.lives || [];
+    check('Android 4.x 直播 lives 为原生嵌套格式（group+channels，无 type 键）', a4Lives.length === 1
+      && a4Lives[0].group === '直播'
+      && Array.isArray(a4Lives[0].channels)
+      && !('type' in a4Lives[0])
+      && a4Lives[0].channels.every(c => c.name && Array.isArray(c.urls) && c.urls.length), JSON.stringify(a4Lives).slice(0, 240));
+    const a4Grp = a4Lives[0] && a4Lives[0].channels && a4Lives[0].channels.find(c => c.name === '央视');
+    check('A4 直播频道 url 使用 /a4/ 前缀', a4Grp && a4Grp.urls[0].includes('/a4/live/group/'), a4Grp && a4Grp.urls[0]);
+    const a4GrpResp = await call(env, a4Grp ? new URL(a4Grp.urls[0]).pathname : '/a4/live/group/none.m3u');
+    check('/a4/live/group/<key>.m3u 可直接拉取', a4GrpResp.status === 200 && (await a4GrpResp.text()).includes('CCTV1'));
     const rgrp2 = await call(env, new URL(lvMap['央视'].url).pathname);
     check('TVBox lives 指向的分组链接可直接拉取', rgrp2.status === 200 && (await rgrp2.text()).includes('CCTV1'));
 
@@ -519,7 +523,8 @@ let pluginId = '';
       && jSched.config.interval_seconds === 1800 && jSched.config.auto_check === false, JSON.stringify(jSched.config));
     check('非法巡检频率被拒绝', (await call(env, '/live_sources/config', { method: 'POST', cookie: adminCookie,
       body: { check_time: '99:99' } })).status === 400);
-    check('auto_check 关闭时 scheduled 跳过检测', (await handleScheduled(env)).skipped === true);
+    const schOff = await handleScheduled(env);
+    check('auto_check 关闭时 scheduled 不执行线路检测', !schOff.check, JSON.stringify(schOff));
     await call(env, '/live_sources/config', { method: 'POST', cookie: adminCookie,
       body: { auto_check: true, schedule_mode: 'daily', check_time: '03:00' } });
 
@@ -680,6 +685,58 @@ let pluginId = '';
   const jgi = await gi.json();
   check('配置导入恢复 adfilter 规则', imp.status === 200 && ji.summary.adfilter_applied === true && jgi.config.enabled === true &&
     jgi.config.keywords.length === 1, JSON.stringify(jgi.config));
+}
+
+// ---------- 12. 网络直播源定时拉取 + 点播/直播源按勾选删除与全部清除 ----------
+{
+  const e = makeEnv();
+  const ck = cookieFrom(await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  await call(e, '/sources/import', { method: 'POST', cookie: ck, body: { content: JSON.stringify(SAMPLE_TVBOX), filename: 'a.json' } });
+  await call(e, '/sources/import', { method: 'POST', cookie: ck, body: { content: JSON.stringify({ sites: [{ key: 'x', name: 'X站', type: 1, api: 'https://api.example.com/x' }] }), filename: 'b.json' } });
+
+  const realFetch = globalThis.fetch;
+  let upstream = '#EXTM3U\n#EXTINF:-1 group-title="央视",CCTV1\nhttp://live.example.com/v1.m3u8\n';
+  const mockFetch = async (u, o) => {
+    const s = String(u);
+    if (s.includes('remote-live.m3u')) return new Response(upstream, { status: 200, headers: { 'Content-Type': 'application/vnd.apple.mpegurl' } });
+    return realFetch(u, o);
+  };
+  globalThis.fetch = mockFetch;
+  try {
+    const a1 = await (await call(e, '/live_sources', { method: 'POST', cookie: ck, body: { url: 'https://cdn.example.com/remote-live.m3u', name: '网络直播源A' } })).json();
+    const a2 = await (await call(e, '/live_sources', { method: 'POST', cookie: ck, body: { content: SAMPLE_M3U, filename: 'local.m3u', name: '本地直播源B' } })).json();
+    const netId = a1.live_source.id, localId = a2.live_source.id;
+    const lj0 = await (await call(e, '/live_sources', { cookie: ck })).json();
+    check('网络直播源默认开启每天自动拉取、关闭自动检测', lj0.config.auto_refresh === true && lj0.config.auto_check === false, JSON.stringify(lj0.config));
+
+    upstream = '#EXTM3U\n#EXTINF:-1 group-title="央视",CCTV1\nhttp://live.example.com/v2.m3u8\n';
+    const sch = await handleScheduled(e);
+    check('Cron 定时拉取网络直播源清单（不触发线路检测）', sch.refreshed === 1 && sch.refresh_ok === 1 && sch.refresh_failed === 0 && !sch.check, JSON.stringify(sch));
+    const lj1 = await (await call(e, '/live_sources', { cookie: ck })).json();
+    const net = lj1.sources.find(x => x.origin === 'url');
+    const local = lj1.sources.find(x => x.id === localId);
+    check('定时拉取更新了网络源频道且保持源 ID 不变', net && net.id === netId && JSON.stringify(net.channels).includes('v2.m3u8'), JSON.stringify(net && net.channels));
+    check('本地直播源不受定时拉取影响', local && JSON.stringify(local.channels).includes('cctv1.m3u8'));
+
+    await call(e, '/live_sources/config', { method: 'POST', cookie: ck, body: { auto_refresh: false } });
+    upstream = '#EXTM3U\n#EXTINF:-1,CCTV1\nhttp://live.example.com/v3.m3u8\n';
+    const sch2 = await handleScheduled(e);
+    check('关闭 auto_refresh 后 Cron 跳过拉取', sch2.skipped === true, JSON.stringify(sch2));
+    const ra = await (await call(e, '/live_sources/refresh_all', { method: 'POST', cookie: ck })).json();
+    check('手动拉取全部网络直播源生效', ra.refreshed === 1 && ra.refresh_ok === 1 && (await (await call(e, '/live_sources', { cookie: ck })).json()).sources.some(x => JSON.stringify(x.channels).includes('v3.m3u8')), JSON.stringify(ra));
+
+    const sd0 = await (await call(e, '/sources', { cookie: ck })).json();
+    const bd = await (await call(e, '/sources/batch_delete', { method: 'POST', cookie: ck, body: { ids: [sd0.sources[0].id] } })).json();
+    check('点播源按勾选批量删除', bd.ok && bd.removed === 1 && bd.total === 1, JSON.stringify(bd));
+    check('批量删除空勾选被拒绝', (await call(e, '/sources/batch_delete', { method: 'POST', cookie: ck, body: { ids: [] } })).status === 400);
+    const cl = await (await call(e, '/sources', { method: 'DELETE', cookie: ck })).json();
+    check('点播源全部清除', cl.ok && cl.removed === 1 && cl.total === 0, JSON.stringify(cl));
+
+    const bl = await (await call(e, '/live_sources/batch_delete', { method: 'POST', cookie: ck, body: { ids: [netId] } })).json();
+    check('直播源按勾选批量删除', bl.ok && bl.removed === 1 && bl.sources.length === 1, JSON.stringify(bl.removed));
+    const cl2 = await (await call(e, '/live_sources', { method: 'DELETE', cookie: ck })).json();
+    check('直播源全部清除', cl2.ok && cl2.removed === 1 && cl2.sources.length === 0 && cl2.stats.streams === 0, JSON.stringify(cl2.stats));
+  } finally { globalThis.fetch = realFetch; }
 }
 
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');

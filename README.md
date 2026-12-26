@@ -267,7 +267,9 @@ zone_name = "example.com"
 crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 ```
 
-- 到点是否执行由管理台「直播源」页的 `auto_check` 开关决定；修改执行时间点需改 `crons` 后重新 `npx wrangler deploy`。
+- 每天到点自动刷新全部**网络直播源**清单（`auto_refresh`，默认开启，与健康检测解耦，保留已知线路健康状态）；可在管理台「直播源」页关闭「每天自动拉取清单」，或手动点「拉取全部网络直播源」。
+- 线路可用性检测默认关闭，需勾选「定时自动检测」（`auto_check`）后才执行；修改执行时间点需改 `crons` 后重新 `npx wrangler deploy`。
+- 「导入站源」与「直播源」页均支持按订阅勾选批量删除（`POST /sources/batch_delete`、`POST /live_sources/batch_delete`）与全部清除（`DELETE /sources`、`DELETE /live_sources`）。
 - 本地调试定时任务：`npx wrangler dev --test-scheduled`，再请求 `http://localhost:8787/__scheduled?cron=0+19+*+*+*`。
 - 免费版 Worker 单次执行有时间与 CPU 限制，直播源很多时建议把「并发」调小（如 4~8）。
 

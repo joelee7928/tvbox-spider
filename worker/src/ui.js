@@ -163,6 +163,7 @@ export function appPage(base, css) {
       <div class="ep-grid" id="lvEndpoints"></div>
       <div class="row" style="margin-top:12px">
         <button class="btn ghost" onclick="loadLive()">刷新</button>
+        <button class="btn ghost" id="lvRefreshAllBtn" onclick="refreshAllLive()">拉取全部网络直播源</button>
         <button class="btn primary" id="lvAllBtn" onclick="checkAllLive()">检测全部直播源</button>
         <span class="msg" id="lvAllMsg" style="margin:0"></span>
       </div>
@@ -170,9 +171,10 @@ export function appPage(base, css) {
     </div>
 
     <div class="panel">
-      <h2>直播源列表 <span class="mini blue">自动检测 · 失效自动删除</span></h2>
-      <p class="hint">定时自动检测默认关闭（需手动勾选「定时自动检测」后由 wrangler.toml 的 crons 触发）；Worker 环境仅直连探测，m3u8 校验播放列表内容，HTML 错误页判失效；连续失败达到阈值后自动删除该线路，频道下已无线路则删除频道，整个直播源的频道全部失效则自动删除该源。网络源可点「刷新」重新拉取最新清单（保留已知线路的健康状态）。</p>
+      <h2>直播源列表 <span class="mini blue">每天自动拉取 · 检测可选</span></h2>
+      <p class="hint">网络直播源添加后默认每天定时拉取最新清单（由 wrangler.toml 的 crons 触发，北京时间 03:00，保留已知线路健康状态），可在下方关闭「每天自动拉取清单」；定时线路检测默认关闭，需手动勾选「定时自动检测」后才执行。检测时 Worker 仅直连探测，m3u8 校验播放列表内容，HTML 错误页判失效；连续失败达到阈值后自动删除该线路，频道下已无线路则删除频道，整个直播源的频道全部失效则自动删除该源。</p>
       <div class="lv-cfg" id="lvCfgBox">
+        <div class="lv-cfg-item"><label class="lv-chk"><input type="checkbox" id="lvAutoRefresh"> 每天自动拉取清单</label></div>
         <div class="lv-cfg-item"><label class="lv-chk"><input type="checkbox" id="lvAutoCheck"> 定时自动检测</label></div>
         <div class="lv-cfg-item"><label for="lvScheduleMode">检测频率</label>
           <select id="lvScheduleMode" onchange="lvScheduleToggle()">
@@ -189,6 +191,12 @@ export function appPage(base, css) {
         <div class="lv-cfg-item"><label for="lvTimeout">超时(秒)</label><input type="number" id="lvTimeout" min="2" max="30" step="1" placeholder="8"></div>
         <div class="lv-cfg-item"><button class="btn ghost sm" id="lvCfgBtn" onclick="saveLiveCfg()">保存检测设置</button></div>
         <span class="msg" id="lvCfgMsg" style="margin:0"></span>
+      </div>
+      <div class="toolbar" style="margin:12px 0 6px">
+        <label class="lv-chk"><input type="checkbox" id="lvSrcAll" onchange="toggleSelLive(this.checked)"> 全选</label>
+        <button class="btn ghost sm danger" onclick="delSelLive()">勾选删除</button>
+        <button class="btn ghost sm danger" onclick="clearAllLive()">全部清除</button>
+        <span class="muted" id="lvSelHint"></span>
       </div>
       <div id="lvSources" class="lv-srcs"></div>
     </div>
@@ -223,6 +231,12 @@ export function appPage(base, css) {
     </div>
     <div class="panel">
       <h2>已导入的外部源</h2>
+      <div class="toolbar" style="margin-top:12px">
+        <label class="lv-chk"><input type="checkbox" id="srcAll" onchange="toggleSelSrc(this.checked)"> 全选</label>
+        <button class="btn ghost sm danger" onclick="delSelSrc()">勾选删除</button>
+        <button class="btn ghost sm danger" onclick="clearAllSrc()">全部清除</button>
+        <span class="muted" id="srcSelHint"></span>
+      </div>
       <div id="srcList"><div class="empty sm">加载中…</div></div>
     </div>
   </section>
@@ -505,12 +519,12 @@ async function setCat(id, cat) {
 /* ---------- 导入源 ---------- */
 function renderSrcList() {
   var el = document.getElementById('srcList');
-  if (!S.sources.length) { el.innerHTML = '<div class="empty sm">尚未导入外部源</div>'; return; }
+  if (!S.sources.length) { el.innerHTML = '<div class="empty sm">尚未导入外部源</div>'; srcSelHint(); return; }
   el.innerHTML = S.sources.map(function (g) {
     var st = g.stats || {}, cats = [];
     (g.entries || []).forEach(function (e) { if (cats.indexOf(e.category) < 0) cats.push(e.category); });
     var refresh = g.origin === 'url' ? '<button class="btn ghost sm" onclick="refreshSrc(\'' + h(g.id) + '\')">刷新</button>' : '';
-    return '<div class="src-item"><div class="src-head"><b class="src-name">' + h(g.name) + '</b><span class="tag">' + h(g.format) + '</span>' +
+    return '<div class="src-item"><div class="src-head"><input type="checkbox" class="src-sel" value="' + h(g.id) + '" onchange="srcSelHint()"><b class="src-name">' + h(g.name) + '</b><span class="tag">' + h(g.format) + '</span>' +
       '<span class="mini ' + (g.origin === 'url' ? 'blue' : 'amber') + '">' + (g.origin === 'url' ? '网络源' : '本地源') + '</span>' +
       '<span class="src-ops">' + refresh + '<button class="btn ghost sm danger" onclick="delSrc(\'' + h(g.id) + '\')">删除</button></span></div>' +
       '<code class="src-origin" title="' + h(g.url || g.filename || '') + '">' + h((g.url || g.filename || '').slice(0, 140)) + '</code>' +
@@ -519,6 +533,38 @@ function renderSrcList() {
       '<span class="kv">成人 <b>' + (st.adult || 0) + '</b></span></div>' +
       '<div class="src-meta">分类：' + h(cats.join(' · ') || '—') + '</div></div>';
   }).join('');
+}
+function srcSelIds() {
+  return Array.prototype.slice.call(document.querySelectorAll('#srcList .src-sel:checked')).map(function (x) { return x.value; });
+}
+function srcSelHint() {
+  const n = srcSelIds().length;
+  const el = document.getElementById('srcSelHint');
+  if (el) el.textContent = n ? ('已选 ' + n + ' 个') : '';
+  const all = document.getElementById('srcAll');
+  if (all) all.checked = n > 0 && n === document.querySelectorAll('#srcList .src-sel').length;
+}
+function toggleSelSrc(checked) {
+  document.querySelectorAll('#srcList .src-sel').forEach(function (x) { x.checked = checked; });
+  srcSelHint();
+}
+async function delSelSrc() {
+  const ids = srcSelIds();
+  if (!ids.length) { toast('请先勾选要删除的源', 'info'); return; }
+  if (!confirm('删除勾选的 ' + ids.length + ' 个导入源及其全部子源？')) return;
+  try {
+    const j = await api('/sources/batch_delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: ids }) });
+    toast('已删除 ' + (j.removed || ids.length) + ' 个导入源', 'ok');
+    await loadAll();
+  } catch (e) { toast('删除失败：' + e.message, 'bad'); }
+}
+async function clearAllSrc() {
+  if (!confirm('确定清除全部 ' + S.sources.length + ' 个导入点播源及其全部子源？此操作不可恢复。')) return;
+  try {
+    const j = await api('/sources', { method: 'DELETE' });
+    toast('已清除全部导入源（' + (j.removed || 0) + ' 个）', 'ok');
+    await loadAll();
+  } catch (e) { toast('清除失败：' + e.message, 'bad'); }
 }
 async function delSrc(id) {
   if (!confirm('删除该导入源及其全部子源？')) return;
@@ -744,7 +790,8 @@ function renderLive(j, lj) {
   if (ch) {
     const viaTxt = c.proxy_supported === false ? '仅直连检测（当前部署方式不支持代理回退）'
       : (c.proxy ? '先直连（' + h(c.direct_timeout) + ' 秒）失败再走代理 ' + h(c.proxy) : (c.direct === false ? '仅代理检测（未配置代理时为直连）' : '仅直连检测（未配置代理）'));
-    ch.innerHTML = '后台检测：' + lvScheduleText(c) + (c.cron_note ? '（' + h(c.cron_note) + '）' : '')
+    ch.innerHTML = '网络源定时拉取：' + (c.auto_refresh !== false ? '已开启，每天北京时间 03:00 自动更新清单' : '已关闭（仅手动刷新）')
+      + '；后台检测：' + lvScheduleText(c) + (c.cron_note ? '（' + h(c.cron_note) + '）' : '')
       + '；线路探测：' + viaTxt + '，单次超时 ' + h(c.timeout) + ' 秒 · 并发 ' + h(c.workers)
       + '；连续失败 ' + h(c.threshold) + ' 次后'
       + (c.auto_remove ? '自动删除失效线路（频道无线路则删频道，整源全失效则删源）' : '仅标记失效，不自动删除') + '。';
@@ -762,6 +809,8 @@ function renderLive(j, lj) {
   lvScheduleToggle();
   const ac = document.getElementById('lvAutoCheck');
   if (ac) ac.checked = c.auto_check === true;
+  const ar = document.getElementById('lvAutoRefresh');
+  if (ar) ar.checked = c.auto_refresh !== false;
   const dc = document.getElementById('lvDirect');
   if (dc) dc.checked = c.direct !== false;
   const groups = lj.groups || [];
@@ -783,6 +832,7 @@ function renderLive(j, lj) {
   if (!box) return;
   if (!srcs.length) {
     box.innerHTML = '<div class="empty">还没有直播源，可在上方添加网络直播源或上传本地直播源文件；导入 M3U / TXT 直播列表或带 lives 的 TVBox 配置也会自动识别到这里</div>';
+    liveSelHint();
     return;
   }
   box.innerHTML = srcs.map(s => {
@@ -797,7 +847,7 @@ function renderLive(j, lj) {
           + '<span class="lv-st-meta">' + h(meta) + '</span></div>';
       });
     });
-    return '<div class="lv-src"><div class="lv-src-head"><div class="lv-src-title">' + originTag + '<b>' + h(s.name) + '</b>'
+    return '<div class="lv-src"><div class="lv-src-head"><div class="lv-src-title"><input type="checkbox" class="lv-src-sel" value="' + h(s.id) + '" onchange="liveSelHint()">' + originTag + '<b>' + h(s.name) + '</b>'
       + '<span class="muted">' + h(String(s.format || '').toUpperCase()) + (s.url ? ' · ' + h(s.url) : (s.filename ? ' · ' + h(s.filename) : '')) + '</span></div>'
       + '<div class="lv-src-stats"><span class="lv-chip">频道 <b>' + (sst.channels || 0) + '</b></span><span class="lv-chip">线路 <b>' + (sst.streams || 0) + '</b></span>'
       + '<span class="lv-chip ok">可用 <b>' + (sst.ok || 0) + '</b></span><span class="lv-chip bad">失效 <b>' + (sst.bad || 0) + '</b></span>'
@@ -808,6 +858,59 @@ function renderLive(j, lj) {
       + '<details class="lv-det"><summary>展开 ' + (s.channels || []).length + ' 个频道 / ' + (sst.streams || 0) + ' 条线路的健康状态</summary>'
       + '<div class="lv-streams">' + (rows || '<div class="muted">暂无线路</div>') + '</div></details></div>';
   }).join('');
+  liveSelHint();
+}
+function liveSelIds() {
+  return Array.prototype.slice.call(document.querySelectorAll('#lvSources .lv-src-sel:checked')).map(function (x) { return x.value; });
+}
+function liveSelHint() {
+  const n = liveSelIds().length;
+  const el = document.getElementById('lvSelHint');
+  if (el) el.textContent = n ? ('已选 ' + n + ' 个') : '';
+  const all = document.getElementById('lvSrcAll');
+  if (all) all.checked = n > 0 && n === document.querySelectorAll('#lvSources .lv-src-sel').length;
+}
+function toggleSelLive(checked) {
+  document.querySelectorAll('#lvSources .lv-src-sel').forEach(function (x) { x.checked = checked; });
+  liveSelHint();
+}
+async function delSelLive() {
+  const ids = liveSelIds();
+  if (!ids.length) { toast('请先勾选要删除的直播源', 'info'); return; }
+  if (!confirm('删除勾选的 ' + ids.length + ' 个直播源？其频道与线路将从直播订阅中移除。')) return;
+  try {
+    const r = await fetch('/live_sources/batch_delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: ids }) });
+    const j = await r.json();
+    if (!j.ok) { toast(j.error || '删除失败', 'bad'); return; }
+    toast('已删除 ' + (j.removed || ids.length) + ' 个直播源', 'ok');
+  } catch (e) { toast('删除异常：' + e, 'bad'); return; }
+  await loadLive();
+}
+async function clearAllLive() {
+  const n = document.querySelectorAll('#lvSources .lv-src-sel').length;
+  if (!confirm('确定清除全部 ' + n + ' 个直播源？此操作不可恢复。')) return;
+  try {
+    const r = await fetch('/live_sources', { method: 'DELETE' });
+    const j = await r.json();
+    if (!j.ok) { toast(j.error || '清除失败', 'bad'); return; }
+    toast('已清除全部直播源（' + (j.removed || 0) + ' 个）', 'ok');
+  } catch (e) { toast('清除异常：' + e, 'bad'); return; }
+  await loadLive();
+}
+async function refreshAllLive() {
+  const b = document.getElementById('lvRefreshAllBtn');
+  if (b) { b.disabled = true; b.textContent = '拉取中…'; }
+  setMsg('lvAllMsg', 'info', '正在逐个拉取全部网络直播源清单…');
+  try {
+    const r = await fetch('/live_sources/refresh_all', { method: 'POST' });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lvAllMsg', 'bad', h(j.error || '拉取失败')); return; }
+    setMsg('lvAllMsg', 'ok', '拉取完成：' + (j.refreshed || 0) + ' 个网络源，成功 ' + (j.refresh_ok || 0) + '，失败 ' + (j.refresh_failed || 0)
+      + (j.errors && j.errors.length ? '<br><small>' + h(j.errors.slice(0, 3).join('；')) + '</small>' : ''));
+    toast('网络直播源清单已更新', 'ok');
+  } catch (e) { setMsg('lvAllMsg', 'bad', '拉取异常：' + h(e)); }
+  finally { if (b) { b.disabled = false; b.textContent = '拉取全部网络直播源'; } }
+  await loadLive();
 }
 async function addLiveUrl() {
   const url = (document.getElementById('lvUrl').value || '').trim();
@@ -908,6 +1011,7 @@ async function saveLiveCfg() {
   const direct = !!document.getElementById('lvDirect').checked;
   const workers = parseInt(document.getElementById('lvWorkers').value, 10) || 0;
   const timeout = parseFloat(document.getElementById('lvTimeout').value) || 0;
+  const autoRefresh = !!document.getElementById('lvAutoRefresh').checked;
   const autoCheck = !!document.getElementById('lvAutoCheck').checked;
   const scheduleMode = (document.getElementById('lvScheduleMode').value || 'daily');
   const checkTime = (document.getElementById('lvCheckTime').value || '').trim();
@@ -916,7 +1020,7 @@ async function saveLiveCfg() {
   if (autoCheck && scheduleMode === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(checkTime)) { setMsg('lvCfgMsg', 'bad', '请选择每日执行时间（北京时间 24 小时制）'); return; }
   if (autoCheck && scheduleMode === 'interval' && (intervalMin < 5 || intervalMin > 10080)) { setMsg('lvCfgMsg', 'bad', '固定间隔需在 5 ~ 10080 分钟（7 天）之间'); return; }
   const payload = { proxy: proxy, direct: direct, workers: workers, timeout: timeout,
-    auto_check: autoCheck, schedule_mode: scheduleMode };
+    auto_refresh: autoRefresh, auto_check: autoCheck, schedule_mode: scheduleMode };
   if (scheduleMode === 'daily') payload.check_time = checkTime;
   else payload.interval_seconds = intervalMin * 60;
   const b = document.getElementById('lvCfgBtn');
