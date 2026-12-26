@@ -682,6 +682,7 @@ export function buildConfigBundle(state) {
     settings: { public_base_url: settings.public_base_url || '', cat_overrides: settings.cat_overrides || {} },
     sources: state.sources || [],
     subscriptions: state.subscriptions || [],
+    multi_subs: state.multi_subs || [],
     live_sources: state.live_sources || [],
     live_config: state.live_config || {},
     adfilter: state.adfilter || defaultAdConfig(),
@@ -779,6 +780,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   const inSubs = Array.isArray(bundle.subscriptions) ? bundle.subscriptions.filter(x => x && x.id) : [];
   let sources = (state.sources || []).slice();
   let subs = (state.subscriptions || []).slice();
+  let multiSubs = (state.multi_subs || []).slice();
   let liveSources = (state.live_sources || []).slice();
   const inLives = Array.isArray(bundle.live_sources)
     ? bundle.live_sources.filter(x => x && x.id && Array.isArray(x.channels)) : [];
@@ -786,6 +788,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   if (m === 'replace') {
     sources = inSources.map(g => JSON.parse(JSON.stringify(g)));
     subs = inSubs.map(x => JSON.parse(JSON.stringify(x)));
+    multiSubs = (Array.isArray(bundle.multi_subs) ? bundle.multi_subs : []).filter(x => x && x.id).map(x => JSON.parse(JSON.stringify(x)));
     summary.sources_added = sources.length;
     summary.subscriptions_added = subs.length;
   } else {
@@ -801,6 +804,10 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
     const sids = new Set(subs.map(x => x.id));
     for (const x of inSubs) {
       if (!sids.has(x.id)) { subs.push(JSON.parse(JSON.stringify(x))); sids.add(x.id); summary.subscriptions_added++; }
+    }
+    const mids = new Set(multiSubs.map(x => x.id));
+    for (const x of (Array.isArray(bundle.multi_subs) ? bundle.multi_subs : [])) {
+      if (x && x.id && !mids.has(x.id)) { multiSubs.push(JSON.parse(JSON.stringify(x))); mids.add(x.id); }
     }
   }
   // 直播源：合并时按 id 与网络地址去重，覆盖时整体替换
@@ -839,7 +846,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   }
   if (adfilter.custom_code) delete adfilter.custom_code; // Workers 不支持执行自定义代码
   return {
-    state: Object.assign({}, state, { sources, subscriptions: subs, settings, live_sources: liveSources, live_config: liveConfig, adfilter }),
-    summary: Object.assign(summary, { total_sources: sources.length, total_subscriptions: subs.length, total_live_sources: liveSources.length, adfilter_applied: !!rawAdf }),
+    state: Object.assign({}, state, { sources, subscriptions: subs, multi_subs: multiSubs, settings, live_sources: liveSources, live_config: liveConfig, adfilter }),
+    summary: Object.assign(summary, { total_sources: sources.length, total_subscriptions: subs.length, total_multi_subs: multiSubs.length, total_live_sources: liveSources.length, adfilter_applied: !!rawAdf }),
   };
 }

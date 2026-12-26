@@ -299,7 +299,23 @@ crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 - 根路径 `/clean.json`、`/full.json`、`/compat.json`、`/box.json`、`/tvbox.json` 默认等同高版本。
 - 也可用 query 指定：`?client=a4`（或 `?av=a4`），或 `?mode=full`、`?spider=...`、`?title=...`、`?box=1`。
 - 别名：`/tvbox-a4.json` = 4.x 纯净版，`/tvbox-hi.json` = 高版本纯净版，`/android4x.json` = 4.x 纯净版；中文别名 `/纯净版.json`、`/完整版.json`、`/通用版.json`、`/Box.json`。
-- 公开接口（播放器可直接访问，无需登录）：全部订阅路径、`/p/` 播放代理、`/live/`、`/parse`、`/health`；管理台 `/` 与 `/plugins`、`/sources`、`/subscriptions`、`/settings`、`/config/*` 需要登录。
+- 公开接口（播放器可直接访问，无需登录）：全部订阅路径、`/p/` 播放代理、`/live/`、`/parse`、`/health`、`/multi.json`、`/multi/<id>.json`；管理台 `/` 与 `/plugins`、`/sources`、`/subscriptions`、`/multi_subs`、`/settings`、`/config/*` 需要登录。
+
+### 多仓订阅链接（影视仓 / 月光宝盒等）
+
+管理台「订阅地址」页可勾选本服务的各版本订阅、已导入的网络点播源（保留各自 spider.jar）以及手动追加外部仓地址，生成影视仓 / 月光宝盒格式的多仓配置：
+
+```json
+{"urls": [{"name": "纯净版", "url": "https://tvbox.yeu.loc.cc/clean.json"}, {"name": "外部线路", "url": "https://example.com/tv.json"}]}
+```
+
+| 链接 | 说明 |
+| --- | --- |
+| `/multi/<id>.json` | 高版本多仓（内部子仓保持高版本链接） |
+| `/a4/multi/<id>.json` | Android 4.x 多仓（内部子仓自动改写为 `/a4/` 前缀，外部仓不变） |
+| `/multi.json?urls=<JSON数组或逗号分隔>` / `?u=...` | 无状态临时生成，同样支持 `/a4/` 前缀 |
+
+- 管理接口：`GET /multi_subs`、`POST /multi_subs`（`{name, items:[{name,url}]}`，支持本站相对路径如 `/clean.json` 与外部 `http(s)` 地址，最多 50 个）、`DELETE /multi_subs/<id>`；多仓配置随配置导出 / 导入一起备份。
 
 ### 直播源订阅链接（公开，无需登录）
 
@@ -312,7 +328,7 @@ crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 | `/live/ch/<id>.m3u` | 单个频道的多源订阅：把所有直播源里的同名频道线路聚合在一起 |
 
 - 加 `?mode=full` 可包含被识别为成人 / 敏感的频道（默认 `clean` 过滤）。
-- 所有 TVBox 订阅（`/clean.json`、`/a4/clean.json`、`/full.json`、`/compat.json`、`/box.json` 等，自定义订阅除外）会自动在 `lives` 追加上述分组链接：`{"name": 分组名, "type": 0, "url": "<base>/live/group/<key>.m3u", "playerType": 1, "group": 分组名}`；Android 4.x 版只保留 `name/type/url/playerType/ua/epg/logo`。
+- 所有 TVBox 订阅（`/clean.json`、`/a4/clean.json`、`/full.json`、`/compat.json`、`/box.json` 等，自定义订阅除外）会自动在 `lives` 追加上述分组链接：`{"name": 分组名, "type": 0, "url": "<base>/live/group/<key>.m3u", "playerType": 1, "group": 分组名}`；Android 4.x 版输出老客户端原生嵌套格式 `[{group:"直播", channels:[{name, urls:[...]}]}]`（不含 `type` 键，兼容 takagen99/Box / OLD-TV 等）。
 - 检测为**双通道**：每条线路先直连探测（`LIVE_DIRECT_TIMEOUT` 秒），失败后再经检测代理重试（`LIVE_PROXY`，或管理台「直播源」页保存的 `data/live_config.json`，优先于环境变量）；任一通道成功即判 `ok`，并在线路记录里标明 `via=direct|proxy`，两条都失败时 `error` 会同时给出「直连 …；代理 …」两段原因。管理台可随时修改代理地址、是否先直连、并发数 `workers`、超时 `timeout`。管理台「直播源」页保存的代理同样用于**网络直播源清单的添加与刷新**：先直连拉取，失败（网络异常或 HTTP ≥400）再经代理重试，任一通道成功即可导入，并在源记录中标记 `fetch_via=direct|proxy`（Cloudflare Workers 版不支持代理回退，仅直连）。
 - 统一巡检计划（点播源 + 直播源）：管理台「系统运维 → 巡检计划」可分别设定两类的巡检频率，默认均为**每天北京时间凌晨 3:00**；支持「每天固定时间（HH:MM）」「每隔固定时长（5 分钟 ~ 7 天）」或关闭，保存后立即生效无需重启，并显示下次执行时间与最近巡检结果。计划保存在 `data/inspect_config.json`；直播源页的频率设置与此处同步。API：`GET /inspect/config`、`POST /inspect/config`（`{"target":"vod|live", "auto_check":true, "schedule_mode":"daily|interval", "check_time":"03:00", "interval_seconds":3600}`）。定时任务在单线程中按各自计划依次触发，检测过程中修改配置会即时重排。
 - 管理接口（需登录）：`GET /live_sources`（列表 / 统计 / 分组 / 链接 / 检测配置）、`POST /live_sources/config`（JSON：`proxy` / `direct` / `direct_timeout` / `timeout` / `workers` 以及巡检频率字段，落盘 `live_config.json` / `inspect_config.json`）、`POST /live_sources`（JSON `{url,name}` 添加网络源或 `{content,filename,name}` 添加本地内容，或 multipart 文件上传）、`DELETE /live_sources/<id>`、`POST /live_sources/<id>/check`（`?force=1` 阈值按 1 处理即立即清理）、`POST /live_sources/<id>/refresh`（网络源重新拉取并保留已知健康状态）、`POST /live_sources/check_all`（检测全部）。

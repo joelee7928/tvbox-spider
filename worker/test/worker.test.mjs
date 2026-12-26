@@ -739,5 +739,51 @@ let pluginId = '';
   } finally { globalThis.fetch = realFetch; }
 }
 
+// ---------- 13. 多仓订阅（影视仓 / 月光宝盒，高低版本） ----------
+{
+  const e = makeEnv();
+  const ck = cookieFrom(await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  await call(e, '/sources/import', { method: 'POST', cookie: ck, body: { content: JSON.stringify(SAMPLE_TVBOX), filename: 'a.json' } });
+  const pl = await (await call(e, '/plugins', { cookie: ck })).json();
+  const pick = (pl.plugins || []).slice(0, 1).map(p => p.id);
+  const sb = await (await call(e, '/subscriptions', { method: 'POST', cookie: ck, body: { ids: pick, name: '自建仓' } })).json();
+
+  const cr = await call(e, '/multi_subs', { method: 'POST', cookie: ck,
+    body: { name: '我的多仓', items: [
+      { name: '纯净版', url: '/clean.json' },
+      { name: '自建仓', url: '/sub/' + sb.subscription.id + '.json' },
+      { name: '外部线路', url: 'https://ext.example.com/tv.json' },
+      { name: '重复', url: '/clean.json' },
+    ] } });
+  const cj = await cr.json();
+  check('创建多仓订阅并去重、保留内外仓', cr.status === 200 && cj.subscription.count === 3 && cj.subscription.url.endsWith('/multi/' + cj.subscription.id + '.json'), JSON.stringify(cj));
+  check('非法仓地址被拒绝', (await call(e, '/multi_subs', { method: 'POST', cookie: ck, body: { items: [{ url: 'ftp://bad' }] } })).status === 400);
+
+  const hi = await (await call(e, '/multi/' + cj.subscription.id + '.json')).json();
+  check('高版本多仓输出影视仓/月光宝盒 urls 格式', Array.isArray(hi.urls) && hi.urls.length === 3
+    && hi.urls[0].url === ORIGIN + '/clean.json' && hi.urls[2].url === 'https://ext.example.com/tv.json', JSON.stringify(hi));
+
+  const a4 = await (await call(e, '/a4/multi/' + cj.subscription.id + '.json')).json();
+  check('Android 4.x 多仓内部子仓自动加 /a4/ 前缀且外部仓不变', a4.urls.length === 3
+    && a4.urls[0].url === ORIGIN + '/a4/clean.json'
+    && a4.urls[1].url === ORIGIN + '/a4/sub/' + sb.subscription.id + '.json'
+    && a4.urls[2].url === 'https://ext.example.com/tv.json', JSON.stringify(a4));
+
+  const qs = await (await call(e, '/multi.json?urls=' + encodeURIComponent(JSON.stringify([{ name: 'A', url: '/full.json' }, 'https://ext.example.com/a.json'])))).json();
+  check('无状态 /multi.json 可直接生成多仓', qs.urls.length === 2 && qs.urls[0].url === ORIGIN + '/full.json', JSON.stringify(qs));
+  const qsa4 = await (await call(e, '/a4/multi.json?u=/full.json&u=https://ext.example.com/a.json')).json();
+  check('/a4/multi.json 同样支持高低版本', qsa4.urls[0].url === ORIGIN + '/a4/full.json' && qsa4.urls[1].url === 'https://ext.example.com/a.json', JSON.stringify(qsa4));
+
+  const exp = await (await call(e, '/config/export', { cookie: ck })).json();
+  check('配置导出包含 multi_subs', Array.isArray(exp.multi_subs) && exp.multi_subs.length === 1);
+  const eImp = makeEnv();
+  const ckImp = cookieFrom(await call(eImp, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const imp = await (await call(eImp, '/config/import', { method: 'POST', cookie: ckImp, body: JSON.stringify(exp) })).json();
+  check('配置导入恢复 multi_subs', imp.ok && imp.summary.total_multi_subs === 1 && (await (await call(eImp, '/multi/' + cj.subscription.id + '.json')).json()).urls.length === 3, JSON.stringify(imp.summary));
+
+  const dl = await (await call(e, '/multi_subs/' + cj.subscription.id, { method: 'DELETE', cookie: ck })).json();
+  check('删除多仓订阅', dl.ok && dl.total === 0 && (await call(e, '/multi/' + cj.subscription.id + '.json')).status === 404);
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

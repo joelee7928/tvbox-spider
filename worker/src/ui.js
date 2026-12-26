@@ -108,6 +108,25 @@ export function appPage(base, css) {
       ${subCard('box', 'Box 专用', 'takagen99/Box', '补齐唯一 key、.js 脚本后缀，支持每站 jar 多 jar 透传，Box 客户端专用。', b, 'featured')}
     </div>
     <div class="panel">
+      <h2>多仓订阅链接 <span class="mini blue">影视仓 / 月光宝盒</span></h2>
+      <p class="hint">生成 <code>{"urls":[{"url":"…","name":"…"}]}</code> 格式的多仓配置，影视仓、月光宝盒等客户端可在「仓库管理」中逐仓切换，每个仓保留独立 spider.jar。勾选本服务订阅 / 已导入的网络源，或手动追加外部仓地址；保存后同时提供高版本与 Android 4.x 两条链接。</p>
+      <div class="row" style="margin-bottom:10px">
+        <input type="text" id="multiName" placeholder="多仓名称（可选）" style="flex:1;min-width:180px">
+        <button class="btn ghost sm" onclick="multiPick('all')">全选</button>
+        <button class="btn ghost sm" onclick="multiPick('none')">全不选</button>
+        <button class="btn ghost sm" onclick="multiPick('net')">仅选网络源</button>
+        <button class="btn primary" id="multiGenBtn" onclick="genMultiSub()">生成多仓订阅</button>
+      </div>
+      <div id="multiPicker" class="picker"><div class="empty sm">加载中…</div></div>
+      <div class="field" style="margin-top:10px">
+        <label for="multiExtra">追加外部仓地址（每行一个，支持「名称|地址」或纯地址，可填 JSON / M3U / TXT）</label>
+        <textarea id="multiExtra" rows="3" placeholder="https://example.com/tv.json&#10;自建线路|https://example.com/line.json"></textarea>
+      </div>
+      <div class="msg" id="multiMsg"></div>
+      <h3 class="sub-h">已生成的多仓订阅</h3>
+      <div id="multiList" class="lv-groups"></div>
+    </div>
+    <div class="panel">
       <h2>接口</h2>
       <div class="ep-grid">
         <a class="ep" href="/plugins" target="_blank"><code>/plugins</code><span>全部站源与状态 JSON</span></a>
@@ -454,6 +473,7 @@ function showView(name) {
   document.getElementById('viewSub').textContent = VIEW_META[name][1];
   document.title = VIEW_META[name][0] + ' · TVBox 代理（Workers）';
   if (name === 'custom') { renderPicker(); pickCount(); }
+  if (name === 'subs') { renderMultiPicker(); loadMultiSubs(); }
   if (name === 'live') loadLive();
   if (name === 'adfilter') loadAdf();
   window.scrollTo(0, 0);
@@ -514,6 +534,114 @@ function resetFilters() { document.getElementById('srcSearch').value = ''; filte
 async function setCat(id, cat) {
   try { await api('/plugins/' + encodeURIComponent(id) + '/category?category=' + encodeURIComponent(cat), { method: 'POST' }); toast('分类已改为「' + cat + '」', 'ok'); await loadAll(); }
   catch (e) { toast('分类修改失败：' + e.message, 'bad'); }
+}
+
+/* ---------- 多仓订阅（影视仓 / 月光宝盒） ---------- */
+function multiCandidates() {
+  var list = [];
+  var base = (S.currentBase || BASE).replace(/\/+$/, '');
+  [
+    ['纯净版', '/clean.json'], ['完整版', '/full.json'],
+    ['通用兼容版', '/compat.json'], ['Box 专用', '/box.json'],
+  ].forEach(function (x) { list.push({ name: x[0], url: x[1], group: '本服务订阅' }); });
+  (S.subs || []).forEach(function (sb) {
+    list.push({ name: sb.name || sb.id, url: '/sub/' + sb.id + '.json', group: '自定义订阅' });
+  });
+  (S.sources || []).forEach(function (g) {
+    if (g.origin === 'url' && /^https?:\/\//i.test(g.url || '')) {
+      list.push({ name: g.name || g.id, url: g.url, group: '已导入网络源' });
+    }
+  });
+  return list;
+}
+function renderMultiPicker() {
+  var el = document.getElementById('multiPicker');
+  if (!el) return;
+  var items = multiCandidates();
+  if (!items.length) { el.innerHTML = '<div class="empty sm">暂无可选仓，请先导入网络源</div>'; return; }
+  var groups = {}, order = [];
+  items.forEach(function (it) {
+    if (!groups[it.group]) { groups[it.group] = []; order.push(it.group); }
+    groups[it.group].push(it);
+  });
+  el.innerHTML = order.map(function (g) {
+    return '<div class="pickgroup" data-cat="' + h(g) + '"><div class="pg-head"><span class="cat">' + h(g) + '</span>'
+      + '<span class="muted pg-count">' + groups[g].length + ' 个</span></div><div class="pg-grid">'
+      + groups[g].map(function (it) {
+        return '<label class="pick" data-group="' + h(g) + '"><input type="checkbox" class="multi-cb" value="' + h(it.url) + '" data-name="' + h(it.name) + '">'
+          + '<span class="pn" title="' + h(it.url) + '">' + h(it.name) + '</span>'
+          + '<span class="mini ' + (it.url.indexOf('http') === 0 ? 'blue' : 'amber') + '">' + (it.url.indexOf('http') === 0 ? '外部' : '本站') + '</span></label>';
+      }).join('') + '</div></div>';
+  }).join('');
+}
+function multiPick(kind) {
+  document.querySelectorAll('#multiPicker .multi-cb').forEach(function (cb) {
+    if (kind === 'all') cb.checked = true;
+    else if (kind === 'none') cb.checked = false;
+    else if (kind === 'net') cb.checked = cb.dataset.group === '已导入网络源';
+  });
+}
+function multiExtraItems() {
+  var raw = (document.getElementById('multiExtra').value || '').split(/\r?\n/);
+  var out = [];
+  raw.forEach(function (line) {
+    var s = line.trim();
+    if (!s || s.indexOf('//') === 0) return;
+    var p = s.split('|');
+    var u = (p.length > 1 ? p.slice(1).join('|') : p[0]).trim();
+    if (!/^https?:\/\//i.test(u) && !/^\/(?!\/)/.test(u)) return;
+    var nm = p.length > 1 ? p[0].trim() : '';
+    out.push({ name: nm, url: u });
+  });
+  return out;
+}
+async function genMultiSub() {
+  var items = [];
+  document.querySelectorAll('#multiPicker .multi-cb:checked').forEach(function (cb) {
+    items.push({ name: cb.dataset.name, url: cb.value });
+  });
+  multiExtraItems().forEach(function (it) { items.push(it); });
+  if (!items.length) { setMsg('multiMsg', 'bad', '请至少勾选一个仓或填写外部仓地址'); return; }
+  var name = (document.getElementById('multiName').value || '').trim();
+  var b = document.getElementById('multiGenBtn');
+  if (b) { b.disabled = true; b.textContent = '生成中…'; }
+  try {
+    var j = await api('/multi_subs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, items: items }) });
+    setMsg('multiMsg', 'ok', '已生成「' + h(j.subscription.name) + '」：' + j.subscription.count + ' 个仓');
+    document.getElementById('multiName').value = '';
+    document.getElementById('multiExtra').value = '';
+    toast('多仓订阅已生成', 'ok');
+    await loadMultiSubs();
+  } catch (e) { setMsg('multiMsg', 'bad', '生成失败：' + h(e.message || e)); }
+  finally { if (b) { b.disabled = false; b.textContent = '生成多仓订阅'; } }
+}
+async function loadMultiSubs() {
+  try {
+    var j = await api('/multi_subs');
+    renderMultiList(j.subscriptions || []);
+  } catch (e) { /* 列表加载失败不阻断 */ }
+}
+function renderMultiList(list) {
+  var el = document.getElementById('multiList');
+  if (!el) return;
+  S.multiSubs = list || [];
+  if (!S.multiSubs.length) { el.innerHTML = '<div class="muted lv-empty">尚未生成多仓订阅</div>'; return; }
+  el.innerHTML = S.multiSubs.map(function (ms) {
+    return '<div class="lv-src"><div class="lv-src-head"><div class="lv-src-title"><b>' + h(ms.name) + '</b>'
+      + '<span class="muted">' + ms.count + ' 个仓</span></div>'
+      + '<div class="lv-src-ops"><button class="btn ghost sm danger" data-id="' + h(ms.id) + '" onclick="delMultiSub(this.dataset.id)">删除</button></div></div>'
+      + '<div class="dual" style="margin-top:8px">'
+      + '<div class="dual-row"><span class="dual-tag hi">高版本</span><div class="urlbox" title="' + h(ms.url) + '">' + h(ms.url) + '</div>'
+      + '<button class="btn ghost sm" data-u="' + h(ms.url) + '" onclick="copyText(this.dataset.u)">复制</button></div>'
+      + '<div class="dual-row"><span class="dual-tag a4">Android 4.x</span><div class="urlbox" title="' + h(ms.url_a4) + '">' + h(ms.url_a4) + '</div>'
+      + '<button class="btn ghost sm" data-u="' + h(ms.url_a4) + '" onclick="copyText(this.dataset.u)">复制</button></div>'
+      + '</div></div>';
+  }).join('');
+}
+async function delMultiSub(id) {
+  if (!confirm('删除该多仓订阅链接？')) return;
+  try { await api('/multi_subs/' + id, { method: 'DELETE' }); toast('已删除', 'ok'); await loadMultiSubs(); }
+  catch (e) { toast('删除失败：' + e.message, 'bad'); }
 }
 
 /* ---------- 导入源 ---------- */
@@ -1185,11 +1313,11 @@ async function testAdFilter() {
 
 async function loadAll(manual) {
   try {
-    var res = await Promise.all([api('/plugins'), api('/sources'), api('/subscriptions'), api('/settings')]);
-    var pl = res[0] || {}, src = res[1] || {}, sub = res[2] || {}, st = res[3] || {};
+    var res = await Promise.all([api('/plugins'), api('/sources'), api('/subscriptions'), api('/multi_subs'), api('/settings')]);
+    var pl = res[0] || {}, src = res[1] || {}, sub = res[2] || {}, ms = res[3] || {}, st = res[4] || {};
     S.plugins = pl.plugins || []; S.sources = src.sources || []; S.subs = sub.subscriptions || []; S.settings = Object.assign({}, st, { spiders: pl.spiders || [] });
     if (st.base) { S.currentBase = st.base; }
-    renderStats(); renderGrid(); renderSrcList(); renderPicker(); pickCount();
+    renderStats(); renderGrid(); renderSrcList(); renderPicker(); pickCount(); renderMultiPicker(); renderMultiList(ms.subscriptions || []);
     document.getElementById('navSub').textContent = S.subs.length;
     document.getElementById('bkSrc').textContent = S.sources.length;
     document.getElementById('bkSites').textContent = S.plugins.length;

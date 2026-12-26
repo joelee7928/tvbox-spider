@@ -59,10 +59,12 @@ async function openCtx(req, env) {
   if (!Array.isArray(liveSources)) liveSources = [];
   let liveConfig = await store.get('live_config', null);
   if (!liveConfig || typeof liveConfig !== 'object') liveConfig = {};
+  let multiSubs = await store.get('multi_subs', []);
+  if (!Array.isArray(multiSubs)) multiSubs = [];
   const adfilter = adf.normalizeConfig(await store.get('adfilter', null));
   let adfStats = await store.get('adfilter_stats', null);
   if (!adfStats || typeof adfStats !== 'object') adfStats = adf.emptyStats();
-  return { store, env: env || {}, settings, sources, subs, liveSources, liveConfig, adfilter, adfStats };
+  return { store, env: env || {}, settings, sources, subs, liveSources, liveConfig, multiSubs, adfilter, adfStats };
 }
 
 function envBase(env) {
@@ -92,7 +94,8 @@ function isPublicPath(routePath) {
   if (routePath === '/health' || routePath === '/parse' || routePath === '/proxy' || routePath === '/favicon.ico') return true;
   if (routePath.startsWith('/p/') || routePath.startsWith('/live/')) return true;
   if (routePath === '/live.m3u' || routePath === '/live.txt' || routePath === '/live.json') return true;
-  if (routePath.startsWith('/sub/')) return true;
+  if (routePath.startsWith('/sub/') || routePath.startsWith('/multi/')) return true;
+  if (routePath === '/multi.json') return true;
   if (SUB_ROUTES.has(routePath)) return true;
   if (routePath === '/api/auth/login' || routePath === '/api/auth/logout' || routePath === '/api/auth/status') return true;
   return false;
@@ -150,6 +153,10 @@ export async function handleRequest(request, env) {
       if (lr) return lr;
     }
     if (routePath.startsWith('/live/') && method === 'GET') return serveLive(routePath, ctx);
+
+    // 多仓订阅（影视仓 / 月光宝盒等）：/multi.json?urls=... 或 /multi/<id>.json
+    const multiRes = serveMulti(request, routePath, url, clientHint, ctx);
+    if (multiRes) return multiRes;
 
     // 订阅输出（全版本）
     const subRes = await serveSub(request, url, routePath, clientHint, ctx);
@@ -215,6 +222,12 @@ export async function handleRequest(request, env) {
     if (routePath.startsWith('/subscriptions/') && method === 'DELETE') {
       const id = decodeURIComponent(routePath.slice(15));
       return handleSubDelete(id, ctx);
+    }
+    if (routePath === '/multi_subs' && method === 'GET') return handleMultiList(request, ctx);
+    if (routePath === '/multi_subs' && method === 'POST') return handleMultiCreate(request, ctx);
+    if (routePath.startsWith('/multi_subs/') && method === 'DELETE') {
+      const id = decodeURIComponent(routePath.slice(12));
+      return handleMultiDelete(id, ctx);
     }
     if (routePath === '/settings' && method === 'GET') {
       return jsonRes({
@@ -594,6 +607,107 @@ async function handleSubDelete(id, ctx) {
   if (list.length === ctx.subs.length) return errRes('订阅不存在：' + id, 404);
   ctx.subs = list;
   await ctx.store.put('subscriptions', list);
+  return jsonRes({ ok: true, total: list.length });
+}
+
+// ---------------------------------------------------------------------------
+// 多仓订阅（影视仓 / 月光宝盒）：{"urls":[{"url":...,"name":...}, ...]}
+// ---------------------------------------------------------------------------
+function normalizeMultiItems(items, base) {
+  const b = String(base || '').replace(/\/+$/, '');
+  const out = [], seen = new Set();
+  for (const it of (Array.isArray(items) ? items : [])) {
+    let u = String((it && it.url) || it || '').trim();
+    if (!u) continue;
+    if (!/^https?:\/\//i.test(u) && !/^\/(?!\/)/.test(u)) continue;
+    if (u.startsWith(b + '/')) u = u.slice(b.length);
+    if (seen.has(u)) continue;
+    seen.add(u);
+    const name = String((it && it.name) || '').trim() || (u.startsWith('/') ? basenameOf('https://x' + u, '订阅') : basenameOf(u, '订阅'));
+    out.push({ name, url: u });
+  }
+  return out;
+}
+
+function resolveMultiItems(items, base, a4) {
+  const b = String(base || '').replace(/\/+$/, '');
+  const out = [], seen = new Set();
+  for (const it of (Array.isArray(items) ? items : [])) {
+    let u = String((it && it.url) || '').trim();
+    if (u.startsWith('/') && !u.startsWith('//')) {
+      let p = u;
+      if (a4 && !/^\/a4\//.test(p) && !/^\/live\//.test(p) && !/^\/p\//.test(p)) p = '/a4' + p;
+      else if (!a4 && /^\/a4\//.test(p)) p = p.slice(3);
+      u = b + p;
+    } else if (!/^https?:\/\//i.test(u)) continue;
+    if (seen.has(u)) continue;
+    seen.add(u);
+    out.push({ name: String((it && it.name) || '').trim() || basenameOf(u, '订阅'), url: u });
+  }
+  return out;
+}
+
+function multiView(ms, req, ctx) {
+  const base = baseOf(req, ctx);
+  return {
+    id: ms.id, name: ms.name || '', items: ms.items || [],
+    count: (ms.items || []).length, created_at: ms.created_at || 0,
+    url: base + '/multi/' + ms.id + '.json',
+    url_a4: base + '/a4/multi/' + ms.id + '.json',
+  };
+}
+
+function serveMulti(request, routePath, url, clientHint, ctx) {
+  let items = null;
+  if (routePath === '/multi.json') {
+    const q = url.searchParams;
+    const raw = q.getAll('u').concat(q.getAll('url'));
+    const urlsParam = q.get('urls');
+    if (urlsParam) {
+      const s = String(urlsParam).trim();
+      if (s.startsWith('[') || s.startsWith('{')) {
+        try { const j = JSON.parse(s); raw.push(...(Array.isArray(j) ? j : (j.urls || []))); } catch (e) { /* 忽略非法 JSON */ }
+      } else {
+        raw.push(...s.split(',').map(x => x.trim()).filter(Boolean));
+      }
+    }
+    items = raw.map(x => (typeof x === 'string' ? { url: x } : x));
+  } else {
+    const mm = /^\/multi\/([A-Za-z0-9_]+)\.json$/.exec(routePath);
+    if (!mm) return null;
+    const ms = (ctx.multiSubs || []).find(x => x.id === mm[1]);
+    if (!ms) return errRes('多仓订阅不存在', 404);
+    items = ms.items || [];
+  }
+  const urls = resolveMultiItems(items, baseOf(request, ctx), clientHint === 'android4x');
+  if (!urls.length) return errRes('多仓订阅中没有可用的仓地址', 400);
+  return jsonRes({ urls });
+}
+
+function handleMultiList(request, ctx) {
+  return jsonRes({ ok: true, subscriptions: (ctx.multiSubs || []).map(x => multiView(x, request, ctx)) });
+}
+
+async function handleMultiCreate(request, ctx) {
+  const body = (await readJson(request)) || {};
+  const items = normalizeMultiItems(body.items, baseOf(request, ctx));
+  if (!items.length) return errRes('请至少填写一个有效的仓地址（http(s):// 或本站相对路径）', 400);
+  if (items.length > 50) return errRes('单个多仓订阅最多支持 50 个仓', 400);
+  const ms = {
+    id: 'multi_' + A.randHex(4),
+    name: String(body.name || '').trim() || ('多仓订阅 ' + ((ctx.multiSubs || []).length + 1)),
+    items, created_at: Math.floor(Date.now() / 1000),
+  };
+  ctx.multiSubs = (ctx.multiSubs || []).concat([ms]);
+  await ctx.store.put('multi_subs', ctx.multiSubs);
+  return jsonRes({ ok: true, subscription: multiView(ms, request, ctx), total: ctx.multiSubs.length });
+}
+
+async function handleMultiDelete(id, ctx) {
+  const list = (ctx.multiSubs || []).filter(x => x.id !== id);
+  if (list.length === (ctx.multiSubs || []).length) return errRes('多仓订阅不存在：' + id, 404);
+  ctx.multiSubs = list;
+  await ctx.store.put('multi_subs', list);
   return jsonRes({ ok: true, total: list.length });
 }
 
@@ -1056,8 +1170,8 @@ async function handleSettingsSave(request, ctx) {
 // ---------------------------------------------------------------------------
 function handleConfigExport(ctx) {
   const bundle = core.buildConfigBundle({
-    sources: ctx.sources, subscriptions: ctx.subs, live_sources: ctx.liveSources || [],
-    live_config: ctx.liveConfig || {},
+    sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [],
+    live_sources: ctx.liveSources || [], live_config: ctx.liveConfig || {},
     adfilter: ctx.adfilter,
     settings: { public_base_url: ctx.settings.public_base_url || '', cat_overrides: ctx.settings.cat_overrides || {} },
   });
@@ -1099,8 +1213,8 @@ async function handleConfigImport(request, ctx) {
     await ctx.store.put('backup_pre_import', {
       at: Math.floor(Date.now() / 1000),
       data: core.buildConfigBundle({
-        sources: ctx.sources, subscriptions: ctx.subs, live_sources: ctx.liveSources || [],
-        adfilter: ctx.adfilter,
+        sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [],
+        live_sources: ctx.liveSources || [], adfilter: ctx.adfilter,
         settings: { public_base_url: ctx.settings.public_base_url || '', cat_overrides: ctx.settings.cat_overrides || {} },
       }),
     });
@@ -1109,8 +1223,8 @@ async function handleConfigImport(request, ctx) {
   let result;
   try {
     result = core.importConfigBundle({
-      sources: ctx.sources, subscriptions: ctx.subs, live_sources: ctx.liveSources || [],
-      adfilter: ctx.adfilter,
+      sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [],
+      live_sources: ctx.liveSources || [], adfilter: ctx.adfilter,
       settings: Object.assign({}, ctx.settings, {
         public_base_url: ctx.settings.public_base_url || '',
         cat_overrides: ctx.settings.cat_overrides || {},
@@ -1122,11 +1236,13 @@ async function handleConfigImport(request, ctx) {
   const st = result.state;
   ctx.sources = st.sources || [];
   ctx.subs = st.subscriptions || [];
+  ctx.multiSubs = st.multi_subs || [];
   ctx.liveSources = st.live_sources || [];
   ctx.liveConfig = st.live_config || ctx.liveConfig || {};
   ctx.settings = Object.assign({}, ctx.settings, st.settings || {});
   await ctx.store.put('sources', ctx.sources);
   await ctx.store.put('subscriptions', ctx.subs);
+  await ctx.store.put('multi_subs', ctx.multiSubs);
   await ctx.store.put('live_sources', ctx.liveSources);
   await ctx.store.put('live_config', ctx.liveConfig);
   if (st.adfilter) { ctx.adfilter = st.adfilter; await ctx.store.put('adfilter', ctx.adfilter); }
