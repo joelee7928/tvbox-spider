@@ -450,6 +450,10 @@ let pluginId = '';
     const ja4 = await ra4.json();
     const A4_LIVE = ['name', 'type', 'url', 'playerType', 'ua', 'epg', 'logo'];
     check('Android 4.x 订阅同样整合直播且字段合法', (ja4.lives || []).some(l => l.name === '央视') && ja4.lives.every(l => Object.keys(l).every(k => A4_LIVE.includes(k))), JSON.stringify(ja4.lives).slice(0, 240));
+    const a4Live = (ja4.lives || []).find(l => l.name === '央视');
+    check('Android 4.x 直播 lives URL 使用 /a4/ 前缀', a4Live && a4Live.url.includes('/a4/live/group/'), JSON.stringify(a4Live && a4Live.url));
+    const a4Grp = await call(env, a4Live ? new URL(a4Live.url).pathname : '/a4/live/group/none.m3u');
+    check('/a4/live/group/<key>.m3u 可直接拉取', a4Grp.status === 200 && (await a4Grp.text()).includes('CCTV1'));
     const rgrp2 = await call(env, new URL(lvMap['央视'].url).pathname);
     check('TVBox lives 指向的分组链接可直接拉取', rgrp2.status === 200 && (await rgrp2.text()).includes('CCTV1'));
 
@@ -505,8 +509,8 @@ let pluginId = '';
     const rCfg2 = await call(env, '/live_sources', { cookie: adminCookie });
     const jCfg2 = await rCfg2.json();
     check('检测配置持久化并回显', jCfg2.config.workers === 12 && jCfg2.config.timeout === 5, JSON.stringify(jCfg2.config));
-    check('默认定时巡检计划为每天北京时间 03:00', jCfg2.config.schedule_mode === 'daily'
-      && jCfg2.config.check_time === '03:00' && jCfg2.config.auto_check === true
+    check('默认定时巡检计划为每天北京时间 03:00 且 auto_check 默认关闭', jCfg2.config.schedule_mode === 'daily'
+      && jCfg2.config.check_time === '03:00' && jCfg2.config.auto_check === false
       && jCfg2.config.timezone === 'Asia/Shanghai', JSON.stringify(jCfg2.config));
     const rSched = await call(env, '/live_sources/config', { method: 'POST', cookie: adminCookie,
       body: { schedule_mode: 'interval', interval_seconds: 1800, auto_check: false } });

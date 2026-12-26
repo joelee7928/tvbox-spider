@@ -327,11 +327,12 @@ export function renderJson(items, base, opts = {}) {
   };
 }
 
-// 整合进 TVBox 订阅的 lives：每个直播分组一条
+// 整合进 TVBox 订阅的 lives：每个直播分组一条；a4 为 true 时 URL 走 /a4/ 前缀（Android 4.x 版）
 export function tvboxLives(items, base, opts = {}) {
   const b = asStr(base).replace(/\/+$/, '');
+  const prefix = opts.a4 ? '/a4' : '';
   return groups(items, opts.mode || 'clean').map(g => ({
-    name: g.name, type: 0, url: b + '/live/group/' + g.key + '.m3u', playerType: 1, group: g.name,
+    name: g.name, type: 0, url: b + prefix + '/live/group/' + g.key + '.m3u', playerType: 1, group: g.name,
   }));
 }
 

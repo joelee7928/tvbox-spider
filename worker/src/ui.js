@@ -171,7 +171,7 @@ export function appPage(base, css) {
 
     <div class="panel">
       <h2>直播源列表 <span class="mini blue">自动检测 · 失效自动删除</span></h2>
-      <p class="hint">定时自动检测默认每天北京时间凌晨 3:00 执行（由 wrangler.toml 的 crons 触发，可在下方开关）；Worker 环境仅直连探测，m3u8 校验播放列表内容，HTML 错误页判失效；连续失败达到阈值后自动删除该线路，频道下已无线路则删除频道，整个直播源的频道全部失效则自动删除该源。网络源可点「刷新」重新拉取最新清单（保留已知线路的健康状态）。</p>
+      <p class="hint">定时自动检测默认关闭（需手动勾选「定时自动检测」后由 wrangler.toml 的 crons 触发）；Worker 环境仅直连探测，m3u8 校验播放列表内容，HTML 错误页判失效；连续失败达到阈值后自动删除该线路，频道下已无线路则删除频道，整个直播源的频道全部失效则自动删除该源。网络源可点「刷新」重新拉取最新清单（保留已知线路的健康状态）。</p>
       <div class="lv-cfg" id="lvCfgBox">
         <div class="lv-cfg-item"><label class="lv-chk"><input type="checkbox" id="lvAutoCheck"> 定时自动检测</label></div>
         <div class="lv-cfg-item"><label for="lvScheduleMode">检测频率</label>
@@ -736,7 +736,8 @@ function renderLive(j, lj) {
     epBox.innerHTML = lvLinkRow(ep.m3u || '', 'M3U 播放列表', '通用播放器 / 直播源导入')
       + lvLinkRow(ep.txt || '', 'TVBox TXT 直播', 'group,#genre# 多线路格式')
       + lvLinkRow(ep.json || '', 'JSON 接口', '含分组、单频道链接与线路状态')
-      + lvLinkRow(ep.tvbox || '', 'TVBox 订阅（已自动整合直播）', 'lives 中追加各直播分组链接');
+      + lvLinkRow(ep.tvbox || '', 'TVBox 订阅（已自动整合直播）', '高版本：lives 中追加各直播分组链接')
+      + lvLinkRow(ep.tvbox_a4 || '', 'TVBox 订阅 Android 4.x（已自动整合直播）', '4.x 版：lives 走 /a4/ 前缀');
   }
   const c = j.config || {};
   const ch = document.getElementById('lvConfigHint');
@@ -760,7 +761,7 @@ function renderLive(j, lj) {
   setV('lvIntervalMin', Math.round((c.interval_seconds || 3600) / 60));
   lvScheduleToggle();
   const ac = document.getElementById('lvAutoCheck');
-  if (ac) ac.checked = c.auto_check !== false;
+  if (ac) ac.checked = c.auto_check === true;
   const dc = document.getElementById('lvDirect');
   if (dc) dc.checked = c.direct !== false;
   const groups = lj.groups || [];

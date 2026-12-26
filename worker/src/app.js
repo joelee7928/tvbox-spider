@@ -631,7 +631,7 @@ async function serveSub(request, url, routePath, clientHint, ctx) {
   const base = baseOf(request, ctx);
   if (!Array.isArray(opts.includeIds)) {
     // 直播源按频道聚合后的分组链接整合进订阅 lives（自定义订阅仅输出勾选站源，不含直播源）
-    opts.extraLives = live.tvboxLives(ctx.liveSources || [], base, { mode: opts.mode });
+    opts.extraLives = live.tvboxLives(ctx.liveSources || [], base, { mode: opts.mode, a4: opts.client === 'android4x' });
   }
   const state = { sources: ctx.sources, base, catOverrides: ctx.settings.cat_overrides || {} };
   const out = core.buildSubscription(state, opts);
@@ -650,7 +650,7 @@ function liveCfg(ctx) {
     interval: interval, timeout: pick('timeout', num('LIVE_CHECK_TIMEOUT', 8)), workers: pick('workers', num('LIVE_CHECK_WORKERS', 8)),
     threshold: num('LIVE_FAIL_THRESHOLD', 3),
     auto_remove: String(env.LIVE_AUTO_REMOVE === undefined ? '1' : env.LIVE_AUTO_REMOVE).toLowerCase() !== '0',
-    auto_check: saved.auto_check !== false,
+    auto_check: saved.auto_check === true,
     schedule_mode: mode, check_time: checkTime, interval_seconds: interval,
     timezone: 'Asia/Shanghai',
     // 定时计划由 wrangler.toml 的 crons 决定（默认 UTC 19:00 = 北京时间 03:00）
@@ -662,7 +662,10 @@ function liveCfg(ctx) {
 
 function liveEndpoints(base) {
   const b = String(base || '').replace(/\/+$/, '');
-  return { m3u: b + '/live.m3u', txt: b + '/live.txt', json: b + '/live.json', tvbox: b + '/clean.json', tvbox_a4: b + '/a4/clean.json' };
+  return {
+    m3u: b + '/live.m3u', txt: b + '/live.txt', json: b + '/live.json',
+    tvbox: b + '/clean.json', tvbox_a4: b + '/a4/clean.json',
+  };
 }
 
 const liveTextRes = (body, ct) => new Response(body, {
