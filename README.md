@@ -303,7 +303,7 @@ crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 
 ### 多仓订阅链接（影视仓 / 月光宝盒等）
 
-管理台「订阅地址」页可勾选本服务的各版本订阅、已导入的网络点播源（保留各自 spider.jar）以及手动追加外部仓地址，生成影视仓 / 月光宝盒格式的多仓配置：
+管理台「订阅地址」页提供**一键生成器**：选择预设（全部可用 / 纯净组合 / 仅本服务版本 / 仅自建订阅 / 仅网络源），点「一键生成多仓链接」即可从当前订阅与网络源自动汇总，立即给出高版本与 Android 4.x 双链接（可一键复制）；重复生成相同内容会复用已有链接，不会创建重复项。需要精细控制时可展开「自定义勾选生成」手动勾选与追加外部仓。生成结果为影视仓 / 月光宝盒格式：
 
 ```json
 {"urls": [{"name": "纯净版", "url": "https://tvbox.yeu.loc.cc/clean.json"}, {"name": "外部线路", "url": "https://example.com/tv.json"}]}
@@ -315,7 +315,8 @@ crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 | `/a4/multi/<id>.json` | Android 4.x 多仓（内部子仓自动改写为 `/a4/` 前缀，外部仓不变） |
 | `/multi.json?urls=<JSON数组或逗号分隔>` / `?u=...` | 无状态临时生成，同样支持 `/a4/` 前缀 |
 
-- 管理接口：`GET /multi_subs`、`POST /multi_subs`（`{name, items:[{name,url}]}`，支持本站相对路径如 `/clean.json` 与外部 `http(s)` 地址，最多 50 个）、`DELETE /multi_subs/<id>`；多仓配置随配置导出 / 导入一起备份。
+- 管理接口：`GET /multi_subs`、`POST /multi_subs`（`{name, items:[{name,url}]}`，支持本站相对路径如 `/clean.json` 与外部 `http(s)` 地址，最多 50 个）、`DELETE /multi_subs/<id>`、`POST /multi_subs/quick`（`{mode: all|clean|versions|subs|net, name?, extra?}` 一键生成）。
+- **多仓配置独立导入 / 导出**：`GET /multi_subs/export`（可加 `?id=` 只导出单条）导出 `tvbox-spider-multi` 配置包；`POST /multi_subs/import` 支持合并 / 覆盖导入，兼容本工具导出包、影视仓/月光宝盒 `{"urls":[...]}` 多仓链接与每行「名称|地址」的纯文本。管理台提供对应按钮与文件选择；多仓配置也随全量配置导出 / 导入一起备份。
 
 ### 直播源订阅链接（公开，无需登录）
 

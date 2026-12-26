@@ -785,5 +785,67 @@ let pluginId = '';
   check('删除多仓订阅', dl.ok && dl.total === 0 && (await call(e, '/multi/' + cj.subscription.id + '.json')).status === 404);
 }
 
+// ---------- 14. 多仓一键生成器 + 多仓配置导入导出 ----------
+{
+  const e = makeEnv();
+  const ck = cookieFrom(await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  await call(e, '/sources/import', { method: 'POST', cookie: ck, body: { content: JSON.stringify(SAMPLE_TVBOX), filename: 'a.json' } });
+  const pl = await (await call(e, '/plugins', { cookie: ck })).json();
+  const sb = await (await call(e, '/subscriptions', { method: 'POST', cookie: ck, body: { ids: [(pl.plugins || [])[0].id], name: '自建仓' } })).json();
+  await e.KV.put('sources', JSON.stringify([
+    { id: 'g_net', name: '网络影视仓', origin: 'url', url: 'https://net.example.com/tv.json', sites: [], created_at: 1 },
+  ]));
+
+  const qAll = await call(e, '/multi_subs/quick', { method: 'POST', cookie: ck, body: { mode: 'all' } });
+  const qa = await qAll.json();
+  check('一键生成全部可用多仓（4 版本 + 自建订阅 + 网络源）', qAll.status === 200 && qa.subscription.count === 6
+    && qa.subscription.items.some(x => x.url === 'https://net.example.com/tv.json'), JSON.stringify(qa.subscription && qa.subscription.items));
+  const qAll2 = await (await call(e, '/multi_subs/quick', { method: 'POST', cookie: ck, body: { mode: 'all' } })).json();
+  check('重复一键生成复用已有链接不重复创建', qAll2.reused === true && qAll2.subscription.id === qa.subscription.id);
+  const qHi = await (await call(e, '/multi/' + qa.subscription.id + '.json')).json();
+  const qA4 = await (await call(e, '/a4/multi/' + qa.subscription.id + '.json')).json();
+  check('一键生成结果高低版本均可用', qHi.urls.length === 6 && qHi.urls[0].url === ORIGIN + '/clean.json'
+    && qA4.urls[0].url === ORIGIN + '/a4/clean.json' && qA4.urls[5].url === 'https://net.example.com/tv.json', JSON.stringify(qA4.urls));
+
+  const qClean = await (await call(e, '/multi_subs/quick', { method: 'POST', cookie: ck, body: { mode: 'clean' } })).json();
+  check('一键生成纯净组合仅含纯净/兼容两版本', qClean.subscription.count === 2 && qClean.subscription.items.every(x => x.url === '/clean.json' || x.url === '/compat.json'), JSON.stringify(qClean.subscription.items));
+  const qNet = await (await call(e, '/multi_subs/quick', { method: 'POST', cookie: ck, body: { mode: 'net', extra: [{ name: '追加', url: 'https://extra.example.com/tv.json' }] } })).json();
+  check('一键生成仅网络源并支持追加外部仓', qNet.subscription.count === 2 && qNet.subscription.items[1].name === '追加', JSON.stringify(qNet.subscription.items));
+  const qSub = await (await call(e, '/multi_subs/quick', { method: 'POST', cookie: ck, body: { mode: 'subs' } })).json();
+  check('一键生成仅自建订阅', qSub.subscription.count === 1 && qSub.subscription.items[0].url === '/sub/' + sb.subscription.id + '.json', JSON.stringify(qSub.subscription.items));
+
+  const exp = await call(e, '/multi_subs/export', { cookie: ck });
+  const expJ = await exp.json();
+  check('独立导出多仓配置包', exp.status === 200 && expJ.schema === 'tvbox-spider-multi'
+    && expJ.subscriptions.length === 4 && exp.headers.get('content-disposition').includes('tvbox-spider-multi-'), JSON.stringify(expJ).slice(0, 180));
+  const expOne = await (await call(e, '/multi_subs/export?id=' + qa.subscription.id, { cookie: ck })).json();
+  check('支持按 id 导出单条多仓配置', expOne.subscriptions.length === 1 && expOne.subscriptions[0].id === qa.subscription.id);
+
+  const e2 = makeEnv();
+  const ck2 = cookieFrom(await call(e2, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const imp1 = await (await call(e2, '/multi_subs/import', { method: 'POST', cookie: ck2, body: JSON.stringify(expJ) })).json();
+  check('独立导入多仓配置包（merge）', imp1.ok && imp1.summary.added === 4 && imp1.summary.total === 4, JSON.stringify(imp1.summary));
+  const imp1b = await (await call(e2, '/multi_subs/import', { method: 'POST', cookie: ck2, body: JSON.stringify(expJ) })).json();
+  check('重复导入同 id 多仓配置被跳过', imp1b.summary.added === 0 && imp1b.summary.skipped === 4, JSON.stringify(imp1b.summary));
+  const imp2 = await (await call(e2, '/multi_subs/import', { method: 'POST', cookie: ck2,
+    body: JSON.stringify({ mode: 'replace', config: { urls: [{ name: '纯净', url: 'https://tv.example.workers.dev/clean.json' }, { name: '外部', url: 'https://ext.example.com/tv.json' }] } }) })).json();
+  check('导入影视仓/月光宝盒 urls 多仓链接（覆盖模式）', imp2.summary.total === 1 && imp2.summary.mode === 'replace'
+    && imp2.subscriptions[0].items.length === 2, JSON.stringify(imp2.summary));
+  const fd = new FormData();
+  fd.append('file', new Blob(['自建A|https://a.example.com/tv.json\nhttps://b.example.com/tv.json'], { type: 'text/plain' }), 'mylines.txt');
+  fd.append('mode', 'merge');
+  const imp3 = await (await call(e2, '/multi_subs/import', { method: 'POST', cookie: ck2, body: fd })).json();
+  check('导入每行地址纯文本多仓配置', imp3.summary.added === 1 && imp3.summary.total === 2
+    && imp3.subscriptions[1].name === 'mylines' && imp3.subscriptions[1].items[0].name === '自建A', JSON.stringify(imp3.subscriptions[1]));
+  const impBad = await call(e2, '/multi_subs/import', { method: 'POST', cookie: ck2, body: '{"foo":1}' });
+  check('无法识别的多仓配置返回 400', impBad.status === 400);
+
+  const expFull = await (await call(e, '/config/export', { cookie: ck })).json();
+  const e3 = makeEnv();
+  const ck3 = cookieFrom(await call(e3, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const impFull = await (await call(e3, '/config/import', { method: 'POST', cookie: ck3, body: JSON.stringify(expFull) })).json();
+  check('全量配置导入统计包含多仓数', impFull.summary.total_multi_subs === 4 && impFull.summary.multi_subs_added === 4, JSON.stringify(impFull.summary));
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

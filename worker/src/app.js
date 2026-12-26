@@ -225,6 +225,9 @@ export async function handleRequest(request, env) {
     }
     if (routePath === '/multi_subs' && method === 'GET') return handleMultiList(request, ctx);
     if (routePath === '/multi_subs' && method === 'POST') return handleMultiCreate(request, ctx);
+    if (routePath === '/multi_subs/quick' && method === 'POST') return handleMultiQuick(request, ctx);
+    if (routePath === '/multi_subs/export' && method === 'GET') return handleMultiExport(request, ctx);
+    if (routePath === '/multi_subs/import' && method === 'POST') return handleMultiImport(request, ctx);
     if (routePath.startsWith('/multi_subs/') && method === 'DELETE') {
       const id = decodeURIComponent(routePath.slice(12));
       return handleMultiDelete(id, ctx);
@@ -709,6 +712,164 @@ async function handleMultiDelete(id, ctx) {
   ctx.multiSubs = list;
   await ctx.store.put('multi_subs', list);
   return jsonRes({ ok: true, total: list.length });
+}
+
+// 一键生成器：按预设模式从当前订阅 / 网络源自动汇集并生成多仓
+function quickMultiItems(mode, ctx, base) {
+  const out = [];
+  const add = (name, url) => out.push({ name, url });
+  const versions = [
+    ['纯净版', '/clean.json'], ['完整版', '/full.json'],
+    ['通用兼容版', '/compat.json'], ['Box 专用', '/box.json'],
+  ];
+  const subs = (ctx.subs || []).map(x => [x.name || x.id, '/sub/' + x.id + '.json']);
+  const nets = (ctx.sources || []).filter(g => g.origin === 'url' && /^https?:\/\//i.test(g.url || ''))
+    .map(g => [g.name || g.id, g.url]);
+  if (mode === 'clean') {
+    versions.slice(0, 1).forEach(x => add(x[0], x[1]));
+    versions.slice(2, 3).forEach(x => add(x[0], x[1]));
+  } else if (mode === 'versions') {
+    versions.forEach(x => add(x[0], x[1]));
+  } else if (mode === 'subs') {
+    subs.forEach(x => add(x[0], x[1]));
+    if (!subs.length) versions.slice(0, 1).forEach(x => add(x[0], x[1]));
+  } else if (mode === 'net') {
+    nets.forEach(x => add(x[0], x[1]));
+  } else {
+    versions.forEach(x => add(x[0], x[1]));
+    subs.forEach(x => add(x[0], x[1]));
+    nets.forEach(x => add(x[0], x[1]));
+  }
+  return normalizeMultiItems(out, base);
+}
+
+const QUICK_MULTI_NAMES = {
+  all: '一键全量多仓', clean: '一键纯净多仓', versions: '一键版本多仓',
+  subs: '一键自建订阅多仓', net: '一键网络源多仓',
+};
+
+async function handleMultiQuick(request, ctx) {
+  const body = (await readJson(request)) || {};
+  const mode = QUICK_MULTI_NAMES[body.mode] ? body.mode : 'all';
+  const base = baseOf(request, ctx);
+  const items = quickMultiItems(mode, ctx, base);
+  const extra = normalizeMultiItems(body.extra, base);
+  for (const it of extra) if (!items.some(x => x.url === it.url)) items.push(it);
+  if (!items.length) return errRes('当前没有可加入多仓的订阅或网络源，请先导入再生成', 400);
+  if (items.length > 50) return errRes('单个多仓订阅最多支持 50 个仓', 400);
+  const name = String(body.name || '').trim() || QUICK_MULTI_NAMES[mode];
+  const existing = (ctx.multiSubs || []).find(x => x.name === name
+    && JSON.stringify(x.items || []) === JSON.stringify(items));
+  if (existing) return jsonRes({ ok: true, reused: true, subscription: multiView(existing, request, ctx) });
+  const ms = { id: 'multi_' + A.randHex(4), name, items, created_at: Math.floor(Date.now() / 1000) };
+  ctx.multiSubs = (ctx.multiSubs || []).concat([ms]);
+  await ctx.store.put('multi_subs', ctx.multiSubs);
+  return jsonRes({ ok: true, reused: false, subscription: multiView(ms, request, ctx), total: ctx.multiSubs.length });
+}
+
+function handleMultiExport(request, ctx) {
+  const url = new URL(request.url);
+  const only = url.searchParams.get('id');
+  let list = (ctx.multiSubs || []).slice();
+  if (only) list = list.filter(x => x.id === only);
+  if (only && !list.length) return errRes('多仓订阅不存在：' + only, 404);
+  const bundle = {
+    schema: 'tvbox-spider-multi', version: 1, app: 'tvbox-spider-worker',
+    exported_at: Math.floor(Date.now() / 1000),
+    subscriptions: list.map(x => ({ id: x.id, name: x.name || '', items: x.items || [], created_at: x.created_at || 0 })),
+  };
+  const d = new Date(), p2 = n => String(n).padStart(2, '0');
+  const ts = d.getUTCFullYear() + p2(d.getUTCMonth() + 1) + p2(d.getUTCDate()) + '-' + p2(d.getUTCHours()) + p2(d.getUTCMinutes()) + p2(d.getUTCSeconds());
+  return new Response(JSON.stringify(bundle, null, 2), {
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Content-Disposition': 'attachment; filename="tvbox-spider-multi-' + (only ? only + '-' : '') + ts + '.json"',
+      'Cache-Control': 'no-store',
+    },
+  });
+}
+
+function parseMultiImportPayload(raw, filename, base) {
+  const nameOf = () => nameOfFilename(filename);
+  const asOne = items => [{ name: nameOf(), items }];
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  let parsed = null;
+  try { parsed = JSON.parse(s); } catch (e) { /* 纯文本按行解析 */ }
+  if (parsed === null) {
+    const lines = s.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith('//'));
+    const items = lines.map(line => {
+      const p = line.split('|');
+      return { name: p.length > 1 ? p[0].trim() : '', url: (p.length > 1 ? p.slice(1).join('|') : p[0]).trim() };
+    });
+    return asOne(items);
+  }
+  if (Array.isArray(parsed)) return asOne(parsed);
+  if (parsed && typeof parsed === 'object') {
+    if (parsed.schema === 'tvbox-spider-multi' || Array.isArray(parsed.subscriptions)) {
+      return (Array.isArray(parsed.subscriptions) ? parsed.subscriptions : []).map(x => ({
+        id: x && x.id, name: x && x.name, items: x && x.items, created_at: x && x.created_at,
+      }));
+    }
+    if (Array.isArray(parsed.multi_subs)) {
+      return parsed.multi_subs.map(x => ({ id: x && x.id, name: x && x.name, items: x && x.items, created_at: x && x.created_at }));
+    }
+    if (Array.isArray(parsed.urls)) return asOne(parsed.urls);
+  }
+  return [];
+}
+
+async function handleMultiImport(request, ctx) {
+  const ct = request.headers.get('content-type') || '';
+  let raw = '', mode = 'merge', filename = '';
+  try {
+    if (ct.includes('multipart/form-data')) {
+      const fd = await request.formData();
+      const file = fd.get('file');
+      if (!file || typeof file === 'string') return errRes('请选择要导入的多仓配置文件', 400);
+      if (file.size > MAX_CONFIG_BYTES) return errRes('配置文件超过 20MB 限制', 400);
+      raw = await file.text(); filename = file.name || '';
+      mode = String(fd.get('mode') || 'merge');
+    } else {
+      raw = await request.text();
+      if (raw.length > MAX_CONFIG_BYTES) return errRes('配置文件超过 20MB 限制', 400);
+      const j = JSON.parse(raw);
+      if (j && j.config && typeof j.config === 'object') { raw = JSON.stringify(j.config); mode = j.mode || mode; }
+      else if (j && j.mode) mode = j.mode;
+    }
+  } catch (e) {
+    return errRes('多仓配置解析失败：' + (e && e.message ? e.message : e), 400);
+  }
+  const base = baseOf(request, ctx);
+  const incoming = parseMultiImportPayload(raw, filename, base)
+    .map(x => {
+      const items = normalizeMultiItems(x.items, base);
+      if (!items.length || items.length > 50) return null;
+      return {
+        id: x.id && /^[A-Za-z0-9_]+$/.test(String(x.id)) ? String(x.id) : ('multi_' + A.randHex(4)),
+        name: String(x.name || '').trim() || nameOfFilename(filename),
+        items, created_at: Number(x.created_at) || Math.floor(Date.now() / 1000),
+      };
+    }).filter(Boolean);
+  if (!incoming.length) return errRes('未识别到有效的多仓配置（支持本工具导出包、影视仓/月光宝盒 {"urls":[...]} 或每行一个地址）', 400);
+  let list = mode === 'replace' ? [] : (ctx.multiSubs || []).slice();
+  let added = 0, skipped = 0;
+  const ids = new Set(list.map(x => x.id));
+  for (const x of incoming) {
+    if (ids.has(x.id)) { skipped++; continue; }
+    list.push(x); ids.add(x.id); added++;
+  }
+  ctx.multiSubs = list;
+  await ctx.store.put('multi_subs', list);
+  return jsonRes({
+    ok: true,
+    summary: { mode: mode === 'replace' ? 'replace' : 'merge', added, skipped, total: list.length },
+    subscriptions: list.map(x => multiView(x, request, ctx)),
+  });
+}
+
+function nameOfFilename(filename) {
+  return String(filename || '').replace(/\.[^.]+$/, '').trim() || '导入多仓';
 }
 
 // ---------------------------------------------------------------------------

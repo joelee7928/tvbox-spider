@@ -108,21 +108,51 @@ export function appPage(base, css) {
       ${subCard('box', 'Box 专用', 'takagen99/Box', '补齐唯一 key、.js 脚本后缀，支持每站 jar 多 jar 透传，Box 客户端专用。', b, 'featured')}
     </div>
     <div class="panel">
-      <h2>多仓订阅链接 <span class="mini blue">影视仓 / 月光宝盒</span></h2>
-      <p class="hint">生成 <code>{"urls":[{"url":"…","name":"…"}]}</code> 格式的多仓配置，影视仓、月光宝盒等客户端可在「仓库管理」中逐仓切换，每个仓保留独立 spider.jar。勾选本服务订阅 / 已导入的网络源，或手动追加外部仓地址；保存后同时提供高版本与 Android 4.x 两条链接。</p>
-      <div class="row" style="margin-bottom:10px">
-        <input type="text" id="multiName" placeholder="多仓名称（可选）" style="flex:1;min-width:180px">
-        <button class="btn ghost sm" onclick="multiPick('all')">全选</button>
-        <button class="btn ghost sm" onclick="multiPick('none')">全不选</button>
-        <button class="btn ghost sm" onclick="multiPick('net')">仅选网络源</button>
-        <button class="btn primary" id="multiGenBtn" onclick="genMultiSub()">生成多仓订阅</button>
+      <h2>多仓订阅链接一键生成器 <span class="mini blue">影视仓 / 月光宝盒</span></h2>
+      <p class="hint">一键把当前订阅与网络源汇总为 <code>{"urls":[{"url":"…","name":"…"}]}</code> 格式的多仓配置，影视仓、月光宝盒等客户端可在「仓库管理」中逐仓切换，每个仓保留独立 spider.jar。每次生成同时给出<span class="dual-tag hi">高版本</span>与<span class="dual-tag a4">Android 4.x</span>两条链接，点「复制」即可使用；重复生成相同内容不会创建重复链接。</p>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn ghost sm" data-mode="all" onclick="multiQuickMode('all')">全部可用</button>
+        <button class="btn ghost sm" data-mode="clean" onclick="multiQuickMode('clean')">纯净组合</button>
+        <button class="btn ghost sm" data-mode="versions" onclick="multiQuickMode('versions')">仅本服务版本</button>
+        <button class="btn ghost sm" data-mode="subs" onclick="multiQuickMode('subs')">仅自建订阅</button>
+        <button class="btn ghost sm" data-mode="net" onclick="multiQuickMode('net')">仅网络源</button>
       </div>
-      <div id="multiPicker" class="picker"><div class="empty sm">加载中…</div></div>
-      <div class="field" style="margin-top:10px">
-        <label for="multiExtra">追加外部仓地址（每行一个，支持「名称|地址」或纯地址，可填 JSON / M3U / TXT）</label>
-        <textarea id="multiExtra" rows="3" placeholder="https://example.com/tv.json&#10;自建线路|https://example.com/line.json"></textarea>
+      <div class="row" style="margin-bottom:8px">
+        <button class="btn primary" id="multiQuickBtn" onclick="quickGenMulti()">一键生成多仓链接</button>
+        <button class="btn ghost" onclick="toggleMultiImport()">导入多仓配置</button>
+        <button class="btn ghost" onclick="exportMultiSubs()">导出多仓配置</button>
+        <span class="muted" id="multiQuickHint" style="font-size:12px">模式：全部可用</span>
       </div>
-      <div class="msg" id="multiMsg"></div>
+      <div class="msg" id="multiQuickMsg"></div>
+      <div id="multiQuickResult" class="dual" style="display:none"></div>
+      <div id="multiImportBox" style="display:none;border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
+        <div class="row">
+          <label class="filebtn alt">选择配置 / 多仓链接文件<input type="file" id="multiCfgFile" accept=".json,.txt,application/json,text/plain"></label>
+          <label class="radio"><input type="radio" name="multiImpMode" value="merge" checked><span>合并导入</span></label>
+          <label class="radio"><input type="radio" name="multiImpMode" value="replace"><span>覆盖导入</span></label>
+          <button class="btn primary sm" id="multiImpBtn" onclick="doImportMultiSubs()">开始导入</button>
+        </div>
+        <p class="hint" style="margin:6px 0 0">支持本工具导出的多仓配置包、影视仓/月光宝盒 <code>{"urls":[...]}</code> 多仓链接，或每行一个「名称|地址」的纯文本。</p>
+        <div class="msg" id="multiImpMsg"></div>
+      </div>
+      <details style="margin-top:12px">
+        <summary class="hint" style="cursor:pointer;color:var(--brand)">自定义勾选生成 / 追加外部仓（展开）</summary>
+        <div style="margin-top:10px">
+          <div class="row" style="margin-bottom:10px">
+            <input type="text" id="multiName" placeholder="多仓名称（可选）" style="flex:1;min-width:180px">
+            <button class="btn ghost sm" onclick="multiPick('all')">全选</button>
+            <button class="btn ghost sm" onclick="multiPick('none')">全不选</button>
+            <button class="btn ghost sm" onclick="multiPick('net')">仅选网络源</button>
+            <button class="btn primary" id="multiGenBtn" onclick="genMultiSub()">生成多仓订阅</button>
+          </div>
+          <div id="multiPicker" class="picker"><div class="empty sm">加载中…</div></div>
+          <div class="field" style="margin-top:10px">
+            <label for="multiExtra">追加外部仓地址（每行一个，支持「名称|地址」或纯地址，可填 JSON / M3U / TXT）</label>
+            <textarea id="multiExtra" rows="3" placeholder="https://example.com/tv.json&#10;自建线路|https://example.com/line.json"></textarea>
+          </div>
+          <div class="msg" id="multiMsg"></div>
+        </div>
+      </details>
       <h3 class="sub-h">已生成的多仓订阅</h3>
       <div id="multiList" class="lv-groups"></div>
     </div>
@@ -296,11 +326,12 @@ export function appPage(base, css) {
     <div class="two-col">
       <div class="panel">
         <h2>导出配置</h2>
-        <p class="hint">把当前全部配置打包为一个 JSON 文件下载保存：已导入的外部源（解析后的站点 / 直播 / 配置）、自定义订阅、分类覆盖与公网访问地址。登录密码不会导出。</p>
+        <p class="hint">把当前全部配置打包为一个 JSON 文件下载保存：已导入的外部源（解析后的站点 / 直播 / 配置）、自定义订阅、多仓订阅、直播源、广告过滤规则、分类覆盖与公网访问地址。登录密码不会导出。</p>
         <ul class="plain-list" id="backupStats">
           <li>外部源分组 <b id="bkSrc">0</b></li>
           <li>站源条目 <b id="bkSites">0</b></li>
           <li>自定义订阅 <b id="bkSubs">0</b></li>
+          <li>多仓订阅 <b id="bkMulti">0</b></li>
           <li>下载格式 <b>JSON</b></li>
         </ul>
         <div class="row"><button class="btn primary" id="btnExport" onclick="exportConfig()">导出配置文件</button>
@@ -473,7 +504,7 @@ function showView(name) {
   document.getElementById('viewSub').textContent = VIEW_META[name][1];
   document.title = VIEW_META[name][0] + ' · TVBox 代理（Workers）';
   if (name === 'custom') { renderPicker(); pickCount(); }
-  if (name === 'subs') { renderMultiPicker(); loadMultiSubs(); }
+  if (name === 'subs') { multiQuickMode(S.multiQuickMode || 'all'); renderMultiPicker(); loadMultiSubs(); }
   if (name === 'live') loadLive();
   if (name === 'adfilter') loadAdf();
   window.scrollTo(0, 0);
@@ -537,6 +568,78 @@ async function setCat(id, cat) {
 }
 
 /* ---------- 多仓订阅（影视仓 / 月光宝盒） ---------- */
+var MULTI_QUICK_LABELS = {
+  all: '全部可用', clean: '纯净组合', versions: '仅本服务版本', subs: '仅自建订阅', net: '仅网络源',
+};
+function multiQuickMode(kind) {
+  S.multiQuickMode = MULTI_QUICK_LABELS[kind] ? kind : 'all';
+  document.querySelectorAll('#view-subs [data-mode]').forEach(function (btn) {
+    btn.className = btn.dataset.mode === S.multiQuickMode ? 'btn primary sm' : 'btn ghost sm';
+  });
+  var hint = document.getElementById('multiQuickHint');
+  if (hint) hint.textContent = '模式：' + MULTI_QUICK_LABELS[S.multiQuickMode];
+}
+function renderMultiQuickResult(ms) {
+  var el = document.getElementById('multiQuickResult');
+  if (!el) return;
+  if (!ms) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = 'block';
+  el.innerHTML = '<div class="dual-row"><span class="dual-tag hi">高版本</span><div class="urlbox" title="' + h(ms.url) + '">' + h(ms.url) + '</div>'
+    + '<button class="btn ghost sm" data-u="' + h(ms.url) + '" onclick="copyText(this.dataset.u)">复制</button></div>'
+    + '<div class="dual-row"><span class="dual-tag a4">Android 4.x</span><div class="urlbox" title="' + h(ms.url_a4) + '">' + h(ms.url_a4) + '</div>'
+    + '<button class="btn ghost sm" data-u="' + h(ms.url_a4) + '" onclick="copyText(this.dataset.u)">复制</button></div>';
+}
+async function quickGenMulti() {
+  var b = document.getElementById('multiQuickBtn');
+  if (b) { b.disabled = true; b.textContent = '生成中…'; }
+  setMsg('multiQuickMsg', 'info', '正在汇总当前订阅与网络源…');
+  try {
+    var j = await api('/multi_subs/quick', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: S.multiQuickMode || 'all' }),
+    });
+    var ms = j.subscription || {};
+    setMsg('multiQuickMsg', 'ok', (j.reused ? '链接已存在，直接复用「' : '已一键生成「') + h(ms.name) + '」：' + ms.count + ' 个仓');
+    renderMultiQuickResult(ms);
+    toast(j.reused ? '已复用现有多仓链接' : '多仓链接已一键生成', 'ok');
+    await loadMultiSubs();
+  } catch (e) { setMsg('multiQuickMsg', 'bad', '生成失败：' + h(e.message || e)); renderMultiQuickResult(null); }
+  finally { if (b) { b.disabled = false; b.textContent = '一键生成多仓链接'; } }
+}
+function toggleMultiImport() {
+  var box = document.getElementById('multiImportBox');
+  if (box) box.style.display = box.style.display === 'none' ? 'block' : 'none';
+}
+async function exportMultiSubs(id) {
+  try {
+    var r = await fetch('/multi_subs/export' + (id ? '?id=' + encodeURIComponent(id) : ''));
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    var blob = await r.blob(), cd = r.headers.get('Content-Disposition') || '', m = /filename="?([^";]+)"?/.exec(cd);
+    var a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = m ? m[1] : 'tvbox-spider-multi.json';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    setMsg('multiQuickMsg', 'ok', '多仓配置已导出（' + Math.round(blob.size / 1024) + ' KB）');
+    toast('多仓配置已开始下载', 'ok');
+  } catch (e) { setMsg('multiQuickMsg', 'bad', '导出失败：' + h(e.message || e)); }
+}
+async function doImportMultiSubs() {
+  var inp = document.getElementById('multiCfgFile');
+  var f = inp && inp.files && inp.files[0];
+  if (!f) { setMsg('multiImpMsg', 'bad', '请先选择多仓配置文件或影视仓/月光宝盒多仓链接'); return; }
+  var modeEl = document.querySelector('input[name="multiImpMode"]:checked'), mode = modeEl ? modeEl.value : 'merge';
+  if (mode === 'replace' && !confirm('覆盖导入会清空现有全部多仓订阅，确认继续？')) return;
+  var b = document.getElementById('multiImpBtn');
+  if (b) { b.disabled = true; b.textContent = '导入中…'; }
+  setMsg('multiImpMsg', 'info', '正在解析并导入多仓配置…');
+  try {
+    var fd = new FormData(); fd.append('file', f, f.name); fd.append('mode', mode);
+    var j = await api('/multi_subs/import', { method: 'POST', body: fd }), sm = j.summary || {};
+    setMsg('multiImpMsg', 'ok', '导入完成：新增 ' + (sm.added || 0) + ' 条，跳过 ' + (sm.skipped || 0) + ' 条，当前共 ' + (sm.total || 0) + ' 条');
+    if (inp) inp.value = '';
+    toast('多仓配置导入成功', 'ok');
+    await loadMultiSubs();
+  } catch (e) { setMsg('multiImpMsg', 'bad', '导入失败：' + h(e.message || e)); }
+  finally { if (b) { b.disabled = false; b.textContent = '开始导入'; } }
+}
 function multiCandidates() {
   var list = [];
   var base = (S.currentBase || BASE).replace(/\/+$/, '');
@@ -629,7 +732,8 @@ function renderMultiList(list) {
   el.innerHTML = S.multiSubs.map(function (ms) {
     return '<div class="lv-src"><div class="lv-src-head"><div class="lv-src-title"><b>' + h(ms.name) + '</b>'
       + '<span class="muted">' + ms.count + ' 个仓</span></div>'
-      + '<div class="lv-src-ops"><button class="btn ghost sm danger" data-id="' + h(ms.id) + '" onclick="delMultiSub(this.dataset.id)">删除</button></div></div>'
+      + '<div class="lv-src-ops"><button class="btn ghost sm" data-id="' + h(ms.id) + '" onclick="exportMultiSubs(this.dataset.id)">导出配置</button>'
+      + '<button class="btn ghost sm danger" data-id="' + h(ms.id) + '" onclick="delMultiSub(this.dataset.id)">删除</button></div></div>'
       + '<div class="dual" style="margin-top:8px">'
       + '<div class="dual-row"><span class="dual-tag hi">高版本</span><div class="urlbox" title="' + h(ms.url) + '">' + h(ms.url) + '</div>'
       + '<button class="btn ghost sm" data-u="' + h(ms.url) + '" onclick="copyText(this.dataset.u)">复制</button></div>'
@@ -1230,8 +1334,8 @@ async function importConfig() {
     var j = await api('/config/import', { method: 'POST', body: fd }), sm = j.summary || {};
     setMsg('cfgMsg', 'ok', '导入完成（' + (sm.mode === 'replace' ? '覆盖导入' : '合并导入') + '）');
     var box = document.getElementById('cfgResult'); box.style.display = 'block';
-    box.innerHTML = '<div class="res-item ok"><div class="res-head"><span class="res-pill ok">导入成功</span><b class="res-name">当前共 ' + (sm.total_sources || 0) + ' 组外部源 · ' + (sm.total_subscriptions || 0) + ' 条自定义订阅</b></div>' +
-      '<div class="res-sub">本次新增：外部源 ' + (sm.sources_added || 0) + '（跳过 ' + (sm.sources_skipped || 0) + '） · 直播源 ' + (sm.live_sources_added || 0) + '（跳过 ' + (sm.live_sources_skipped || 0) + '） · 自定义订阅 ' + (sm.subscriptions_added || 0) + (sm.registry_ignored ? (' · Docker 版 .py 站点不可迁移 ' + sm.registry_ignored + ' 个') : '') + '</div>' +
+    box.innerHTML = '<div class="res-item ok"><div class="res-head"><span class="res-pill ok">导入成功</span><b class="res-name">当前共 ' + (sm.total_sources || 0) + ' 组外部源 · ' + (sm.total_subscriptions || 0) + ' 条自定义订阅 · ' + (sm.total_multi_subs || 0) + ' 条多仓订阅</b></div>' +
+      '<div class="res-sub">本次新增：外部源 ' + (sm.sources_added || 0) + '（跳过 ' + (sm.sources_skipped || 0) + '） · 直播源 ' + (sm.live_sources_added || 0) + '（跳过 ' + (sm.live_sources_skipped || 0) + '） · 自定义订阅 ' + (sm.subscriptions_added || 0) + ' · 多仓订阅 ' + (sm.multi_subs_added || 0) + (sm.registry_ignored ? (' · Docker 版 .py 站点不可迁移 ' + sm.registry_ignored + ' 个') : '') + '</div>' +
       '<div class="res-sub">当前生效地址：<code>' + h(sm.base || S.currentBase) + '</code></div></div>';
     toast('配置导入成功', 'ok'); await loadAll();
   } catch (e) { setMsg('cfgMsg', 'bad', '导入失败：' + h(e.message || e)); }
@@ -1322,6 +1426,7 @@ async function loadAll(manual) {
     document.getElementById('bkSrc').textContent = S.sources.length;
     document.getElementById('bkSites').textContent = S.plugins.length;
     document.getElementById('bkSubs').textContent = S.subs.length;
+    document.getElementById('bkMulti').textContent = (ms.subscriptions || []).length;
     if (document.getElementById('publicBase') && document.activeElement !== document.getElementById('publicBase')) document.getElementById('publicBase').value = st.public_base_url || '';
     document.getElementById('curBase').textContent = st.base || BASE;
     var ts = st.password_set_at ? new Date(st.password_set_at * 1000).toLocaleString() : '';

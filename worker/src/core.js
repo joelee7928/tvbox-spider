@@ -768,7 +768,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   if (ver < 1 || ver > CONFIG_VERSION) throw new Error('不支持的配置版本: ' + bundle.version);
   const m = ['replace', 'overwrite', '覆盖'].includes(String(mode).toLowerCase()) ? 'replace' : 'merge';
   const summary = { mode: m, sources_added: 0, sources_skipped: 0, subscriptions_added: 0, registry_ignored: 0, settings_applied: false,
-    live_sources_added: 0, live_sources_skipped: 0 };
+    multi_subs_added: 0, multi_subs_skipped: 0, live_sources_added: 0, live_sources_skipped: 0 };
   let inSources = Array.isArray(bundle.sources) ? bundle.sources.filter(g => g && g.id) : [];
   const hasPythonRegistry = Array.isArray(bundle.registry) && bundle.registry.length > 0;
   const hasWorkerSource = inSources.some(g => Array.isArray(g.sites) || Array.isArray(g.lives));
@@ -791,6 +791,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
     multiSubs = (Array.isArray(bundle.multi_subs) ? bundle.multi_subs : []).filter(x => x && x.id).map(x => JSON.parse(JSON.stringify(x)));
     summary.sources_added = sources.length;
     summary.subscriptions_added = subs.length;
+    summary.multi_subs_added = multiSubs.length;
   } else {
     const ids = new Set(sources.map(g => g.id));
     const keys = new Set(sources.map(g => (g.url || '') + '|' + (g.name || '')).filter(k => !k.startsWith('|')));
@@ -807,7 +808,8 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
     }
     const mids = new Set(multiSubs.map(x => x.id));
     for (const x of (Array.isArray(bundle.multi_subs) ? bundle.multi_subs : [])) {
-      if (x && x.id && !mids.has(x.id)) { multiSubs.push(JSON.parse(JSON.stringify(x))); mids.add(x.id); }
+      if (x && x.id && !mids.has(x.id)) { multiSubs.push(JSON.parse(JSON.stringify(x))); mids.add(x.id); summary.multi_subs_added++; }
+      else summary.multi_subs_skipped++;
     }
   }
   // 直播源：合并时按 id 与网络地址去重，覆盖时整体替换
