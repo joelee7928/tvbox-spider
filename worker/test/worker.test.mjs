@@ -895,5 +895,19 @@ let pluginId = '';
   check('未登录无法创建自定义直播订阅', unauth.status === 401);
 }
 
+{
+  // 管理台内联脚本语法校验：防止重复声明等错误导致整页按钮失效
+  const e = makeEnv();
+  const login = await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } });
+  const ck = cookieFrom(login);
+  const page = await (await call(e, '/', { cookie: ck })).text();
+  const scripts = [...page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+  let err = '';
+  for (const s of scripts) {
+    try { new Function(s); } catch (ex) { err = ex.message; break; }
+  }
+  check('管理台内联脚本无语法错误（部署前必检）', scripts.length >= 2 && !err, err || ('scripts=' + scripts.length));
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);
