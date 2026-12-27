@@ -37,6 +37,7 @@ function showView(name) {
   document.title = meta[0] + ' · TVBox 代理';
   if (name === 'sources') applyFilters();
   if (name === 'custom') pickCount();
+  if (name === 'subs') loadMultiSubs();
   if (name === 'live') loadLive();
   window.scrollTo(0, 0);
 }
@@ -850,7 +851,7 @@ async function loadInspect() {
       const c = (j.config || {})[t];
       if (!c) return;
       const ac = document.getElementById('is' + cap + 'Auto');
-      if (ac) ac.checked = c.auto_check !== false;
+      if (ac) ac.checked = t === 'live' ? (c.auto_check === true) : (c.auto_check !== false);
       setV('is' + cap + 'Mode', c.schedule_mode || 'daily');
       setV('is' + cap + 'Time', c.check_time || '03:00');
       setV('is' + cap + 'Interval', Math.round((c.interval_seconds || 3600) / 60));
@@ -930,7 +931,8 @@ function renderLive(j, lj) {
   if (ch) {
     const viaTxt = c.proxy_supported === false ? '仅直连检测（当前部署方式不支持代理回退）'
       : (c.proxy ? '先直连（' + h(c.direct_timeout) + ' 秒）失败再走代理 ' + h(c.proxy) : (c.direct === false ? '仅代理检测（未配置代理时为直连）' : '仅直连检测（未配置代理）'));
-    ch.innerHTML = '后台检测：' + lvScheduleText(c) + (c.next_run ? '，下次 ' + h(c.next_run) + '（北京时间）' : '')
+    ch.innerHTML = '网络源每日拉取：' + (c.auto_refresh !== false ? '已开启（每天 03:00 北京时间）' : '已关闭')
+      + '；后台检测：' + lvScheduleText(c) + (c.next_run ? '，下次 ' + h(c.next_run) + '（北京时间）' : '')
       + '；线路探测与清单拉取：' + viaTxt + '，单次超时 ' + h(c.timeout) + ' 秒 · 并发 ' + h(c.workers)
       + '；连续失败 ' + h(c.threshold) + ' 次后'
       + (c.auto_remove ? '自动删除失效线路（频道无线路则删频道，整源全失效则删源）' : '仅标记失效，不自动删除') + '。';
@@ -947,7 +949,9 @@ function renderLive(j, lj) {
   setV('lvIntervalMin', Math.round((c.interval_seconds || 3600) / 60));
   lvScheduleToggle();
   const ac = document.getElementById('lvAutoCheck');
-  if (ac) ac.checked = c.auto_check !== false;
+  if (ac) ac.checked = c.auto_check === true;
+  const ar = document.getElementById('lvAutoRefresh');
+  if (ar) ar.checked = c.auto_refresh !== false;
   const dc = document.getElementById('lvDirect');
   if (dc) dc.checked = c.direct !== false;
   const groups = lj.groups || [];
@@ -956,6 +960,14 @@ function renderLive(j, lj) {
     gBox.innerHTML = groups.length ? groups.map(g => lvLinkRow(g.m3u, g.name, g.channels + ' 个频道 · ' + g.streams + ' 条线路')).join('')
       : '<div class="muted lv-empty">暂无直播分组</div>';
   }
+  const gp = document.getElementById('lvGroupPicker');
+  if (gp) {
+    gp.innerHTML = groups.length ? groups.map(g =>
+      '<label class="lv-chk"><input type="checkbox" class="lcg-cb" value="' + h(g.key) + '"> '
+      + h(g.name) + ' <span class="muted">(' + g.channels + ')</span></label>').join('')
+      : '<span class="muted">暂无分组</span>';
+  }
+  renderLiveCustom(j.custom_subs || []);
   const chans = lj.channels || [];
   const cBox = document.getElementById('lvChannels');
   if (cBox) {
@@ -985,7 +997,7 @@ function renderLive(j, lj) {
           + '<span class="lv-st-meta">' + h(meta) + '</span></div>';
       });
     });
-    return '<div class="lv-src"><div class="lv-src-head"><div class="lv-src-title">' + originTag + '<b>' + h(s.name) + '</b>'
+    return '<div class="lv-src"><div class="lv-src-head"><div class="lv-src-title"><input type="checkbox" class="lv-selcb" value="' + h(s.id) + '">' + originTag + '<b>' + h(s.name) + '</b>'
       + '<span class="muted">' + h(String(s.format || '').toUpperCase()) + (s.url ? ' · ' + h(s.url) : (s.filename ? ' · ' + h(s.filename) : '')) + '</span></div>'
       + '<div class="lv-src-stats"><span class="lv-chip">频道 <b>' + (sst.channels || 0) + '</b></span><span class="lv-chip">线路 <b>' + (sst.streams || 0) + '</b></span>'
       + '<span class="lv-chip ok">可用 <b>' + (sst.ok || 0) + '</b></span><span class="lv-chip bad">失效 <b>' + (sst.bad || 0) + '</b></span>'
@@ -1104,7 +1116,8 @@ async function saveLiveCfg() {
   if (autoCheck && scheduleMode === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(checkTime)) { setMsg('lvCfgMsg', 'bad', '请选择每日执行时间（北京时间 24 小时制）'); return; }
   if (autoCheck && scheduleMode === 'interval' && (intervalMin < 5 || intervalMin > 10080)) { setMsg('lvCfgMsg', 'bad', '固定间隔需在 5 ~ 10080 分钟（7 天）之间'); return; }
   const payload = { proxy: proxy, direct: direct, workers: workers, timeout: timeout,
-    auto_check: autoCheck, schedule_mode: scheduleMode };
+    auto_check: autoCheck, auto_refresh: !!document.getElementById('lvAutoRefresh').checked,
+    schedule_mode: scheduleMode };
   if (scheduleMode === 'daily') payload.check_time = checkTime;
   else payload.interval_seconds = intervalMin * 60;
   const b = document.getElementById('lvCfgBtn');
@@ -1144,6 +1157,201 @@ async function checkAllLive() {
     if (b) { b.disabled = false; b.textContent = '检测全部直播源'; }
   }
   await loadLive();
+}
+
+/* ---------- 直播源勾选删除 / 全部清除 / 每日拉取 ---------- */
+function lvSelectAll(on) {
+  document.querySelectorAll('.lv-selcb').forEach(cb => { cb.checked = !!on; });
+}
+function lvSelectedIds() {
+  return Array.from(document.querySelectorAll('.lv-selcb:checked')).map(cb => cb.value);
+}
+async function lvBatchDelete() {
+  const ids = lvSelectedIds();
+  if (!ids.length) { setMsg('lvBatchMsg', 'bad', '请先勾选要删除的直播源'); return; }
+  if (!confirm('确认删除选中的 ' + ids.length + ' 个直播源？')) return;
+  try {
+    const r = await fetch('/live_sources/batch_delete', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ids }) });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lvBatchMsg', 'bad', h(j.error || '删除失败')); return; }
+    setMsg('lvBatchMsg', 'ok', '已删除 ' + j.removed + ' 个直播源');
+    toast('已删除 ' + j.removed + ' 个直播源', 'ok');
+    const sel = document.getElementById('lvAllSel'); if (sel) sel.checked = false;
+    await loadLive();
+  } catch (e) { setMsg('lvBatchMsg', 'bad', '删除异常：' + h(e)); }
+}
+async function lvClearAll() {
+  if (!confirm('⚠️ 确认清除全部直播源？此操作会删除所有已添加的直播清单，不可恢复。')) return;
+  try {
+    const r = await fetch('/live_sources', { method: 'DELETE' });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lvBatchMsg', 'bad', h(j.error || '清除失败')); return; }
+    setMsg('lvBatchMsg', 'ok', '已清除 ' + j.removed + ' 个直播源');
+    toast('已清除全部直播源', 'ok');
+    await loadLive();
+  } catch (e) { setMsg('lvBatchMsg', 'bad', '清除异常：' + h(e)); }
+}
+async function refreshAllLive() {
+  const b = document.getElementById('lvRefreshAllBtn');
+  if (b) { b.disabled = true; b.textContent = '拉取中…'; }
+  setMsg('lvAllMsg', 'info', '正在拉取全部网络直播源清单，请稍候…');
+  try {
+    const r = await fetch('/live_sources/refresh_all', { method: 'POST' });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lvAllMsg', 'bad', h(j.error || '拉取失败')); return; }
+    setMsg('lvAllMsg', 'ok', '已拉取 ' + j.refreshed + ' 个网络源：成功 ' + j.refresh_ok + '，失败 ' + j.refresh_failed);
+    toast('网络直播源清单已更新', 'ok');
+  } catch (e) { setMsg('lvAllMsg', 'bad', '拉取异常：' + h(e)); }
+  finally { if (b) { b.disabled = false; b.textContent = '拉取全部网络直播源'; } }
+  await loadLive();
+}
+
+/* ---------- 勾选直播分组合并订阅 ---------- */
+function renderLiveCustom(items) {
+  const box = document.getElementById('lcList');
+  if (!box) return;
+  box.innerHTML = items.length ? items.map(s =>
+    '<div class="lv-link"><div class="lv-link-main"><b>' + h(s.name) + '</b>'
+    + '<code>' + h(s.url) + '</code>'
+    + '<span class="muted">' + h((s.group_names || []).join('、')) + ' · ' + h(String(s.format || 'm3u').toUpperCase()) + '</span></div>'
+    + '<div class="lv-link-ops"><button class="btn ghost sm" data-u="' + h(s.url) + '" onclick="copyText(this.dataset.u)">复制</button>'
+    + '<a class="btn ghost sm" href="' + h(s.url) + '" target="_blank">打开</a>'
+    + '<button class="btn ghost sm danger" data-id="' + h(s.id) + '" onclick="delLiveCustomSub(this.dataset.id)">删除</button></div></div>').join('')
+    : '';
+}
+async function saveLiveCustomSub() {
+  const keys = Array.from(document.querySelectorAll('.lcg-cb:checked')).map(cb => cb.value);
+  if (!keys.length) { setMsg('lcMsg', 'bad', '请先勾选至少一个直播分组'); return; }
+  const body = { name: (document.getElementById('lcName').value || '').trim(), keys: keys,
+    format: document.getElementById('lcFormat').value, mode: document.getElementById('lcMode').value };
+  try {
+    const r = await fetch('/live_custom_subs', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lcMsg', 'bad', h(j.error || '生成失败')); return; }
+    setMsg('lcMsg', 'ok', '已生成自定义直播订阅：' + j.subscription.name);
+    toast('自定义直播订阅已生成', 'ok');
+    await loadLive();
+  } catch (e) { setMsg('lcMsg', 'bad', '生成异常：' + h(e)); }
+}
+async function delLiveCustomSub(id) {
+  try {
+    const r = await fetch('/live_custom_subs/' + encodeURIComponent(id), { method: 'DELETE' });
+    const j = await r.json();
+    if (!j.ok) { toast(j.error || '删除失败', 'bad'); return; }
+    toast('已删除自定义直播订阅', 'ok');
+    await loadLive();
+  } catch (e) { toast('删除异常：' + e, 'bad'); }
+}
+
+/* ---------- 导入站源勾选删除 / 全部清除 ---------- */
+function srcSelectAll(on) {
+  document.querySelectorAll('.src-selcb').forEach(cb => { cb.checked = !!on; });
+}
+async function srcBatchDelete() {
+  const ids = Array.from(document.querySelectorAll('.src-selcb:checked')).map(cb => cb.value);
+  if (!ids.length) { setMsg('srcBatchMsg', 'bad', '请先勾选要删除的导入源'); return; }
+  if (!confirm('确认删除选中的 ' + ids.length + ' 个导入源及其站源？')) return;
+  try {
+    const r = await fetch('/sources/batch_delete', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids: ids }) });
+    const j = await r.json();
+    if (!j.ok) { setMsg('srcBatchMsg', 'bad', h(j.error || '删除失败')); return; }
+    setMsg('srcBatchMsg', 'ok', '已删除 ' + j.removed + ' 个导入源');
+    toast('已删除 ' + j.removed + ' 个导入源', 'ok');
+    location.reload();
+  } catch (e) { setMsg('srcBatchMsg', 'bad', '删除异常：' + h(e)); }
+}
+async function srcClearAll() {
+  if (!confirm('⚠️ 确认清除全部已导入的外部源？此操作会删除所有导入源及其站源，不可恢复。')) return;
+  try {
+    const r = await fetch('/sources', { method: 'DELETE' });
+    const j = await r.json();
+    if (!j.ok) { setMsg('srcBatchMsg', 'bad', h(j.error || '清除失败')); return; }
+    setMsg('srcBatchMsg', 'ok', '已清除 ' + j.removed + ' 个导入源');
+    toast('已清除全部导入源', 'ok');
+    location.reload();
+  } catch (e) { setMsg('srcBatchMsg', 'bad', '清除异常：' + h(e)); }
+}
+
+/* ---------- 影视仓 / 月光宝盒多仓订阅 ---------- */
+function multiDualRows(s) {
+  return '<div class="lv-link"><div class="lv-link-main"><b>' + h(s.name) + '</b>'
+    + '<span class="muted">' + (s.count || 0) + ' 个仓</span>'
+    + '<div class="dual"><div class="dual-row"><span class="dual-tag hi">高版本</span><code>' + h(s.url) + '</code>'
+    + '<button class="btn ghost sm" data-u="' + h(s.url) + '" onclick="copyText(this.dataset.u)">复制</button></div>'
+    + '<div class="dual-row"><span class="dual-tag a4">Android 4.x</span><code>' + h(s.url_a4) + '</code>'
+    + '<button class="btn ghost sm" data-u="' + h(s.url_a4) + '" onclick="copyText(this.dataset.u)">复制</button></div></div></div>'
+    + '<div class="lv-link-ops"><button class="btn ghost sm danger" data-id="' + h(s.id) + '" onclick="delMultiSub(this.dataset.id)">删除</button></div></div>';
+}
+function renderMultiSubs(items) {
+  const box = document.getElementById('msList');
+  if (box) box.innerHTML = items.length ? items.map(multiDualRows).join('') : '<div class="muted lv-empty">暂无多仓订阅</div>';
+}
+async function loadMultiSubs() {
+  try {
+    const r = await fetch('/multi_subs');
+    const j = await r.json();
+    if (j.ok) renderMultiSubs(j.subscriptions || []);
+  } catch (e) {}
+}
+async function quickMulti(mode) {
+  setMsg('mqMsg', 'info', '正在生成多仓订阅…');
+  try {
+    const r = await fetch('/multi_subs/quick', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: mode }) });
+    const j = await r.json();
+    if (!j.ok) { setMsg('mqMsg', 'bad', h(j.error || '生成失败')); return; }
+    setMsg('mqMsg', 'ok', j.reused ? '已复用已有链接' : '已生成多仓订阅');
+    const box = document.getElementById('mqLinks');
+    if (box) box.innerHTML = multiDualRows(j.subscription);
+    toast('多仓订阅已生成', 'ok');
+    await loadMultiSubs();
+  } catch (e) { setMsg('mqMsg', 'bad', '生成异常：' + h(e)); }
+}
+async function createMultiSub() {
+  const name = (document.getElementById('msName').value || '').trim();
+  const lines = (document.getElementById('msItems').value || '').split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const items = lines.map(ln => {
+    const p = ln.split('|');
+    return p.length > 1 ? { name: p[0].trim(), url: p.slice(1).join('|').trim() } : { url: p[0] };
+  });
+  if (!items.length) { setMsg('msMsg', 'bad', '请至少填写一个仓地址'); return; }
+  try {
+    const r = await fetch('/multi_subs', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: name, items: items }) });
+    const j = await r.json();
+    if (!j.ok) { setMsg('msMsg', 'bad', h(j.error || '生成失败')); return; }
+    setMsg('msMsg', 'ok', '多仓订阅已生成');
+    toast('多仓订阅已生成', 'ok');
+    await loadMultiSubs();
+  } catch (e) { setMsg('msMsg', 'bad', '生成异常：' + h(e)); }
+}
+async function delMultiSub(id) {
+  try {
+    const r = await fetch('/multi_subs/' + encodeURIComponent(id), { method: 'DELETE' });
+    const j = await r.json();
+    if (!j.ok) { toast(j.error || '删除失败', 'bad'); return; }
+    toast('多仓订阅已删除', 'ok');
+    await loadMultiSubs();
+  } catch (e) { toast('删除异常：' + e, 'bad'); }
+}
+async function importMultiSubFile(input) {
+  const f = input.files && input.files[0];
+  if (!f) return;
+  if (f.size > 20 * 1024 * 1024) { setMsg('msMsg', 'bad', '文件超过 20MB 限制'); input.value = ''; return; }
+  const fd = new FormData(); fd.append('file', f); fd.append('mode', 'merge');
+  try {
+    const r = await fetch('/multi_subs/import', { method: 'POST', body: fd });
+    const j = await r.json();
+    if (!j.ok) { setMsg('msMsg', 'bad', h(j.error || '导入失败')); return; }
+    const s = j.summary || {};
+    setMsg('msMsg', 'ok', '多仓导入完成：新增 ' + (s.added || 0) + '、跳过 ' + (s.skipped || 0) + '、共 ' + (s.total || 0));
+    toast('多仓配置已导入', 'ok');
+    await loadMultiSubs();
+  } catch (e) { setMsg('msMsg', 'bad', '导入异常：' + h(e)); }
+  input.value = '';
 }
 
 /* ---------- 键盘快捷键 ---------- */

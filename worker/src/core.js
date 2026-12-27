@@ -683,6 +683,7 @@ export function buildConfigBundle(state) {
     sources: state.sources || [],
     subscriptions: state.subscriptions || [],
     multi_subs: state.multi_subs || [],
+    live_custom_subs: state.live_custom_subs || [],
     live_sources: state.live_sources || [],
     live_config: state.live_config || {},
     adfilter: state.adfilter || defaultAdConfig(),
@@ -768,7 +769,8 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   if (ver < 1 || ver > CONFIG_VERSION) throw new Error('不支持的配置版本: ' + bundle.version);
   const m = ['replace', 'overwrite', '覆盖'].includes(String(mode).toLowerCase()) ? 'replace' : 'merge';
   const summary = { mode: m, sources_added: 0, sources_skipped: 0, subscriptions_added: 0, registry_ignored: 0, settings_applied: false,
-    multi_subs_added: 0, multi_subs_skipped: 0, live_sources_added: 0, live_sources_skipped: 0 };
+    multi_subs_added: 0, multi_subs_skipped: 0, live_custom_subs_added: 0, live_custom_subs_skipped: 0,
+    live_sources_added: 0, live_sources_skipped: 0 };
   let inSources = Array.isArray(bundle.sources) ? bundle.sources.filter(g => g && g.id) : [];
   const hasPythonRegistry = Array.isArray(bundle.registry) && bundle.registry.length > 0;
   const hasWorkerSource = inSources.some(g => Array.isArray(g.sites) || Array.isArray(g.lives));
@@ -781,6 +783,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   let sources = (state.sources || []).slice();
   let subs = (state.subscriptions || []).slice();
   let multiSubs = (state.multi_subs || []).slice();
+  let liveCustomSubs = (state.live_custom_subs || []).slice();
   let liveSources = (state.live_sources || []).slice();
   const inLives = Array.isArray(bundle.live_sources)
     ? bundle.live_sources.filter(x => x && x.id && Array.isArray(x.channels)) : [];
@@ -789,9 +792,12 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
     sources = inSources.map(g => JSON.parse(JSON.stringify(g)));
     subs = inSubs.map(x => JSON.parse(JSON.stringify(x)));
     multiSubs = (Array.isArray(bundle.multi_subs) ? bundle.multi_subs : []).filter(x => x && x.id).map(x => JSON.parse(JSON.stringify(x)));
+    liveCustomSubs = (Array.isArray(bundle.live_custom_subs) ? bundle.live_custom_subs : [])
+      .filter(x => x && x.id && Array.isArray(x.keys)).map(x => JSON.parse(JSON.stringify(x)));
     summary.sources_added = sources.length;
     summary.subscriptions_added = subs.length;
     summary.multi_subs_added = multiSubs.length;
+    summary.live_custom_subs_added = liveCustomSubs.length;
   } else {
     const ids = new Set(sources.map(g => g.id));
     const keys = new Set(sources.map(g => (g.url || '') + '|' + (g.name || '')).filter(k => !k.startsWith('|')));
@@ -810,6 +816,12 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
     for (const x of (Array.isArray(bundle.multi_subs) ? bundle.multi_subs : [])) {
       if (x && x.id && !mids.has(x.id)) { multiSubs.push(JSON.parse(JSON.stringify(x))); mids.add(x.id); summary.multi_subs_added++; }
       else summary.multi_subs_skipped++;
+    }
+    const lcids = new Set(liveCustomSubs.map(x => x.id));
+    for (const x of (Array.isArray(bundle.live_custom_subs) ? bundle.live_custom_subs : [])) {
+      if (x && x.id && Array.isArray(x.keys) && !lcids.has(x.id)) {
+        liveCustomSubs.push(JSON.parse(JSON.stringify(x))); lcids.add(x.id); summary.live_custom_subs_added++;
+      } else summary.live_custom_subs_skipped++;
     }
   }
   // 直播源：合并时按 id 与网络地址去重，覆盖时整体替换
@@ -848,7 +860,7 @@ export function importConfigBundle(state, bundle, mode = 'merge') {
   }
   if (adfilter.custom_code) delete adfilter.custom_code; // Workers 不支持执行自定义代码
   return {
-    state: Object.assign({}, state, { sources, subscriptions: subs, multi_subs: multiSubs, settings, live_sources: liveSources, live_config: liveConfig, adfilter }),
-    summary: Object.assign(summary, { total_sources: sources.length, total_subscriptions: subs.length, total_multi_subs: multiSubs.length, total_live_sources: liveSources.length, adfilter_applied: !!rawAdf }),
+    state: Object.assign({}, state, { sources, subscriptions: subs, multi_subs: multiSubs, live_custom_subs: liveCustomSubs, settings, live_sources: liveSources, live_config: liveConfig, adfilter }),
+    summary: Object.assign(summary, { total_sources: sources.length, total_subscriptions: subs.length, total_multi_subs: multiSubs.length, total_live_custom_subs: liveCustomSubs.length, total_live_sources: liveSources.length, adfilter_applied: !!rawAdf }),
   };
 }

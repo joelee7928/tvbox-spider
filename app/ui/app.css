@@ -557,3 +557,8 @@ label.filebtn.alt{background:var(--brand-soft);color:var(--brand-ink);box-shadow
 .lv-cfg-item input[type=number]{width:74px}
 .lv-cfg-item select,.lv-cfg-item input[type=time]{min-width:110px}
 .lv-chk{display:flex;align-items:center;gap:5px;cursor:pointer}
+.lv-group-picker{display:flex;flex-wrap:wrap;gap:6px 12px;max-height:150px;overflow:auto;padding:6px 8px;border:1px solid var(--border);border-radius:8px;background:var(--surface)}
+.lv-cfg-item textarea{font-family:var(--mono);font-size:11.5px;min-width:280px;max-width:100%;resize:vertical}
+.lv-src-selcb{margin-right:2px;cursor:pointer}
+.src-item .src-selcb{cursor:pointer;flex:0 0 auto}
+.lv-link-ops button.danger,.lv-link-ops a.danger{color:var(--danger)}

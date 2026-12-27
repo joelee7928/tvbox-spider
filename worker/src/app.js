@@ -61,10 +61,12 @@ async function openCtx(req, env) {
   if (!liveConfig || typeof liveConfig !== 'object') liveConfig = {};
   let multiSubs = await store.get('multi_subs', []);
   if (!Array.isArray(multiSubs)) multiSubs = [];
+  let liveCustomSubs = await store.get('live_custom_subs', []);
+  if (!Array.isArray(liveCustomSubs)) liveCustomSubs = [];
   const adfilter = adf.normalizeConfig(await store.get('adfilter', null));
   let adfStats = await store.get('adfilter_stats', null);
   if (!adfStats || typeof adfStats !== 'object') adfStats = adf.emptyStats();
-  return { store, env: env || {}, settings, sources, subs, liveSources, liveConfig, multiSubs, adfilter, adfStats };
+  return { store, env: env || {}, settings, sources, subs, liveSources, liveConfig, multiSubs, liveCustomSubs, adfilter, adfStats };
 }
 
 function envBase(env) {
@@ -188,6 +190,11 @@ export async function handleRequest(request, env) {
     if (routePath === '/live_sources/refresh_all' && method === 'POST') return handleLiveRefreshAll(ctx, baseOf(request, ctx));
     if (routePath === '/live_sources/check_all' && method === 'POST') return handleLiveCheckAll(ctx, url, baseOf(request, ctx));
     if (routePath === '/live_sources/config' && method === 'POST') return handleLiveConfig(request, ctx, baseOf(request, ctx));
+    if (routePath === '/live_custom_subs' && method === 'GET') return handleLiveCustomList(ctx, baseOf(request, ctx));
+    if (routePath === '/live_custom_subs' && method === 'POST') return handleLiveCustomSave(request, ctx, baseOf(request, ctx));
+    if (routePath.startsWith('/live_custom_subs/') && method === 'DELETE') {
+      return handleLiveCustomDelete(decodeURIComponent(routePath.slice('/live_custom_subs/'.length)), ctx, baseOf(request, ctx));
+    }
     if (routePath.startsWith('/live_sources/')) {
       const lm = /^\/live_sources\/(ls_[0-9a-f]+(?:_\d+)?)(\/check|\/refresh)?$/.exec(routePath);
       if (lm && method === 'DELETE' && !lm[2]) return handleLiveDelete(lm[1], ctx, baseOf(request, ctx));
@@ -992,6 +999,25 @@ function serveLiveSource(routePath, url, ctx, base) {
     if (!live.groups(items, mode).some(g => g.key === key)) return new Response('playlist not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     return liveTextRes(live.renderM3u(items, { mode, groupKey: key }), 'application/vnd.apple.mpegurl; charset=utf-8');
   }
+  // 自定义直播分组订阅：持久化 /live/custom/<id>.m3u|txt，或即时 /live/custom.m3u|txt?groups=key1,key2
+  const sm = /^\/live\/custom\/([A-Za-z0-9_]+)\.(m3u|txt)$/.exec(routePath);
+  if (sm) {
+    const sub = (ctx.liveCustomSubs || []).find(x => x && x.id === sm[1]);
+    if (!sub) return new Response('playlist not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    const fmt = sm[2].toLowerCase();
+    const body = live.renderCustom(items, Object.assign({}, sub, { format: fmt }), {});
+    return liveTextRes(body, fmt === 'txt' ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl; charset=utf-8');
+  }
+  const qm = /^\/live\/custom\.(m3u|txt)$/.exec(routePath);
+  if (qm) {
+    const fmt = qm[1].toLowerCase();
+    const valid = new Set(live.groups(items, 'full').map(g => g.key));
+    const keys = String(url.searchParams.get('groups') || url.searchParams.get('group_keys') || url.searchParams.get('g') || '')
+      .split(',').map(s => s.trim()).filter(k => valid.has(k));
+    if (!keys.length) return errRes('缺少有效的 groups 分组参数', 400);
+    const body = live.renderCustom(items, { keys, format: fmt, mode }, {});
+    return liveTextRes(body, fmt === 'txt' ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl; charset=utf-8');
+  }
   return null;
 }
 
@@ -1017,15 +1043,53 @@ function serveLive(routePath, ctx) {
 // ---------------------------------------------------------------------------
 // 直播源管理（登录后）：添加网络 / 本地直播源、检测、刷新、删除
 // ---------------------------------------------------------------------------
+function customSubView(sub, base, items) {
+  return Object.assign({}, sub, {
+    url: live.customSubUrl(sub, base),
+    a4_url: live.customSubUrl(sub, base, true),
+    group_names: (live.groups(items || [], 'full').filter(g => (sub.keys || []).includes(g.key))).map(g => g.name),
+  });
+}
+
 function liveStateRes(ctx, base, extra) {
   const items = ctx.liveSources || [];
   return jsonRes(Object.assign({
     ok: true, base, sources: live.listSummary(items), stats: live.stats(items),
     groups: live.groups(items), endpoints: liveEndpoints(base), config: liveCfg(ctx),
+    custom_subs: (ctx.liveCustomSubs || []).map(s => customSubView(s, base, items)),
   }, extra || {}));
 }
 
 function handleLiveList(ctx, base) { return liveStateRes(ctx, base); }
+
+function handleLiveCustomList(ctx, base) {
+  const items = ctx.liveCustomSubs || [];
+  return jsonRes({ ok: true, items: items.map(s => customSubView(s, base, ctx.liveSources || [])), total: items.length });
+}
+
+async function handleLiveCustomSave(request, ctx, base) {
+  const j = (await readJson(request)) || {};
+  try {
+    const sub = live.normalizeCustomSub(j, ctx.liveSources || [], ctx.liveCustomSubs || []);
+    const list = (ctx.liveCustomSubs || []).slice();
+    const idx = list.findIndex(x => x.id === sub.id);
+    if (idx >= 0) list[idx] = sub;
+    else list.push(sub);
+    ctx.liveCustomSubs = list;
+    await ctx.store.put('live_custom_subs', list);
+    return jsonRes({ ok: true, subscription: customSubView(sub, base, ctx.liveSources || []), total: list.length });
+  } catch (e) {
+    return errRes(e && e.message ? e.message : String(e), 400);
+  }
+}
+
+async function handleLiveCustomDelete(id, ctx, base) {
+  const list = (ctx.liveCustomSubs || []).filter(x => x.id !== id);
+  if (list.length === (ctx.liveCustomSubs || []).length) return errRes('自定义直播订阅不存在：' + id, 404);
+  ctx.liveCustomSubs = list;
+  await ctx.store.put('live_custom_subs', list);
+  return jsonRes({ ok: true, total: list.length });
+}
 
 async function handleLiveConfig(request, ctx, base) {
   const j = (await readJson(request)) || {};
@@ -1331,7 +1395,7 @@ async function handleSettingsSave(request, ctx) {
 // ---------------------------------------------------------------------------
 function handleConfigExport(ctx) {
   const bundle = core.buildConfigBundle({
-    sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [],
+    sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [], live_custom_subs: ctx.liveCustomSubs || [],
     live_sources: ctx.liveSources || [], live_config: ctx.liveConfig || {},
     adfilter: ctx.adfilter,
     settings: { public_base_url: ctx.settings.public_base_url || '', cat_overrides: ctx.settings.cat_overrides || {} },
@@ -1374,7 +1438,7 @@ async function handleConfigImport(request, ctx) {
     await ctx.store.put('backup_pre_import', {
       at: Math.floor(Date.now() / 1000),
       data: core.buildConfigBundle({
-        sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [],
+        sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [], live_custom_subs: ctx.liveCustomSubs || [],
         live_sources: ctx.liveSources || [], adfilter: ctx.adfilter,
         settings: { public_base_url: ctx.settings.public_base_url || '', cat_overrides: ctx.settings.cat_overrides || {} },
       }),
@@ -1384,7 +1448,7 @@ async function handleConfigImport(request, ctx) {
   let result;
   try {
     result = core.importConfigBundle({
-      sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [],
+      sources: ctx.sources, subscriptions: ctx.subs, multi_subs: ctx.multiSubs || [], live_custom_subs: ctx.liveCustomSubs || [],
       live_sources: ctx.liveSources || [], adfilter: ctx.adfilter,
       settings: Object.assign({}, ctx.settings, {
         public_base_url: ctx.settings.public_base_url || '',
@@ -1398,12 +1462,14 @@ async function handleConfigImport(request, ctx) {
   ctx.sources = st.sources || [];
   ctx.subs = st.subscriptions || [];
   ctx.multiSubs = st.multi_subs || [];
+  ctx.liveCustomSubs = st.live_custom_subs || [];
   ctx.liveSources = st.live_sources || [];
   ctx.liveConfig = st.live_config || ctx.liveConfig || {};
   ctx.settings = Object.assign({}, ctx.settings, st.settings || {});
   await ctx.store.put('sources', ctx.sources);
   await ctx.store.put('subscriptions', ctx.subs);
   await ctx.store.put('multi_subs', ctx.multiSubs);
+  await ctx.store.put('live_custom_subs', ctx.liveCustomSubs);
   await ctx.store.put('live_sources', ctx.liveSources);
   await ctx.store.put('live_config', ctx.liveConfig);
   if (st.adfilter) { ctx.adfilter = st.adfilter; await ctx.store.put('adfilter', ctx.adfilter); }

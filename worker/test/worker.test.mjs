@@ -847,5 +847,53 @@ let pluginId = '';
   check('全量配置导入统计包含多仓数', impFull.summary.total_multi_subs === 4 && impFull.summary.multi_subs_added === 4, JSON.stringify(impFull.summary));
 }
 
+{
+  const e = makeEnv();
+  const ck = cookieFrom(await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const add = await (await call(e, '/live_sources', { method: 'POST', cookie: ck, body: { content: SAMPLE_M3U, filename: 'sample.m3u', name: '样本直播' } })).json();
+  check('自定义直播订阅前置：直播源已导入并生成分组', add.ok && (add.live_source.stats.channels || 0) === 2, JSON.stringify(add.live_source && add.live_source.stats));
+  const lj = await (await call(e, '/live_sources', { cookie: ck })).json();
+  const gs = lj.groups || [];
+  const k1 = gs[0].key, k2 = gs[1].key;
+  const bad = await call(e, '/live_custom_subs', { method: 'POST', cookie: ck, body: { name: '空分组', keys: [] } });
+  check('未勾选分组时创建自定义直播订阅返回 400', bad.status === 400);
+  const badKey = await call(e, '/live_custom_subs', { method: 'POST', cookie: ck, body: { name: '无效分组', keys: ['lg_nonexistent'] } });
+  check('全部分组无效时创建自定义直播订阅返回 400', badKey.status === 400);
+  const cr = await (await call(e, '/live_custom_subs', { method: 'POST', cookie: ck, body: { name: '央视+卫视', keys: [k1, k2], format: 'm3u', mode: 'clean' } })).json();
+  const sub = cr.subscription || {};
+  check('创建自定义直播分组订阅成功并返回高低版本链接', cr.ok && sub.id && sub.url === ORIGIN + '/live/custom/' + sub.id + '.m3u'
+    && sub.a4_url === ORIGIN + '/a4/live/custom/' + sub.id + '.m3u' && sub.keys.length === 2, JSON.stringify(sub));
+  const pub = await call(e, '/live/custom/' + sub.id + '.m3u');
+  const pubTxt = await pub.text();
+  check('自定义订阅公开链接可拉且包含所选全部分组频道', pub.status === 200 && pubTxt.includes('CCTV1') && pubTxt.includes('浙江卫视')
+    && pubTxt.includes('group-title="央视"') && pubTxt.includes('group-title="卫视"'), pubTxt.slice(0, 200));
+  const pubT = await call(e, '/live/custom/' + sub.id + '.txt');
+  const pubTStr = await pubT.text();
+  check('自定义订阅支持按后缀切换为 TVBox TXT 格式', pubT.status === 200 && pubTStr.includes('央视,#genre#') && pubTStr.includes('CCTV1,'), pubTStr.slice(0, 200));
+  const pubA4 = await call(e, '/a4/live/custom/' + sub.id + '.m3u');
+  check('Android 4.x 前缀可访问自定义直播订阅', pubA4.status === 200 && (await pubA4.text()).includes('CCTV1'));
+  const qOne = await call(e, '/live/custom.m3u?groups=' + k1);
+  const qOneTxt = await qOne.text();
+  check('无状态自定义链接按 groups 筛选且不含未选分组', qOne.status === 200 && qOneTxt.includes('CCTV1') && !qOneTxt.includes('浙江卫视'), qOneTxt.slice(0, 160));
+  const qTxt = await call(e, '/live/custom.txt?groups=' + k2);
+  check('无状态自定义链接支持 txt 格式', qTxt.status === 200 && (await qTxt.text()).includes('浙江卫视,'));
+  const cr2 = await (await call(e, '/live_custom_subs', { method: 'POST', cookie: ck, body: { name: '央视+卫视', keys: [k1, k2], format: 'm3u', mode: 'clean' } })).json();
+  check('同名同配置重复生成复用已有链接', cr2.ok && cr2.subscription.id === sub.id && cr2.total === 1);
+  const cr3 = await (await call(e, '/live_custom_subs', { method: 'POST', cookie: ck, body: { name: '央视+卫视', keys: [k1], format: 'txt', mode: 'full' } })).json();
+  check('同名不同配置更新同一条自定义订阅', cr3.ok && cr3.subscription.id === sub.id && cr3.subscription.format === 'txt' && cr3.subscription.keys.length === 1);
+  const lst = await (await call(e, '/live_custom_subs', { cookie: ck })).json();
+  check('自定义订阅列表返回分组名称与两个版本链接', lst.ok && lst.total === 1 && lst.items[0].group_names.length === 1 && lst.items[0].url && lst.items[0].a4_url);
+  const expC = await (await call(e, '/config/export', { cookie: ck })).json();
+  check('全量配置导出包含自定义直播订阅', Array.isArray(expC.live_custom_subs) && expC.live_custom_subs.length === 1);
+  const e2 = makeEnv();
+  const ck2 = cookieFrom(await call(e2, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const impC = await (await call(e2, '/config/import', { method: 'POST', cookie: ck2, body: JSON.stringify(expC) })).json();
+  check('全量配置导入恢复自定义直播订阅', impC.ok && impC.summary.total_live_custom_subs === 1, JSON.stringify(impC.summary));
+  const del = await call(e, '/live_custom_subs/' + sub.id, { method: 'DELETE', cookie: ck });
+  check('删除自定义直播订阅成功且公开链接失效', del.status === 200 && (await call(e, '/live/custom/' + sub.id + '.m3u')).status === 404);
+  const unauth = await call(e, '/live_custom_subs', { method: 'POST', body: { name: 'x', keys: [k1] } });
+  check('未登录无法创建自定义直播订阅', unauth.status === 401);
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

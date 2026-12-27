@@ -516,7 +516,10 @@ class LiveSources(object):
         fresh["imported_at"] = item.get("imported_at") or fresh.get("imported_at")
         fresh["last_check"] = item.get("last_check") or 0
         fresh["check_count"] = item.get("check_count") or 0
+        fresh["id"] = item["id"]  # 保持原 id，避免刷新后订阅链接变化
         with self.item_lock:
+            self.items = [x for x in self.items if x.get("id") != item["id"]]
+            self.items.append(fresh)
             self.save()
         return fresh
 
@@ -799,10 +802,13 @@ class LiveSources(object):
     def _m3u_escape(s):
         return str(s or "").replace('"', "'").replace("\r", " ").replace("\n", " ")
 
-    def render_m3u(self, group_key=None, channel_id=None, mode="clean"):
+    def render_m3u(self, group_key=None, channel_id=None, mode="clean", group_keys=None):
         chans = self.aggregate(mode=mode)
         if group_key:
             chans = [c for c in chans if self.group_key(c.get("group")) == group_key]
+        if group_keys:
+            allowed = set(group_keys)
+            chans = [c for c in chans if self.group_key(c.get("group")) in allowed]
         if channel_id:
             chans = [c for c in chans if c.get("id") == channel_id]
         lines = ["#EXTM3U"]
@@ -815,8 +821,11 @@ class LiveSources(object):
                 lines.append(st["url"])
         return ("\n".join(lines) + "\n").encode("utf-8")
 
-    def render_txt(self, mode="clean"):
+    def render_txt(self, mode="clean", group_keys=None):
         chans = self.aggregate(mode=mode)
+        if group_keys:
+            allowed = set(group_keys)
+            chans = [c for c in chans if self.group_key(c.get("group")) in allowed]
         groups, gmap = [], {}
         for ch in chans:
             g = ch.get("group") or "直播"

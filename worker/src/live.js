@@ -277,7 +277,12 @@ const m3uEsc = s => asStr(s).replace(/"/g, "'").replace(/[\r\n]/g, ' ');
 export function renderM3u(items, opts = {}) {
   const mode = opts.mode || 'clean';
   let chans = aggregate(items, mode);
-  if (opts.groupKey) chans = chans.filter(c => groupKey(c.group) === opts.groupKey);
+  if (Array.isArray(opts.groupKeys)) {
+    const set = new Set(opts.groupKeys);
+    chans = chans.filter(c => set.has(groupKey(c.group || '直播')));
+  } else if (opts.groupKey) {
+    chans = chans.filter(c => groupKey(c.group) === opts.groupKey);
+  }
   if (opts.channelId) chans = chans.filter(c => c.id === opts.channelId);
   const lines = ['#EXTM3U'];
   for (const ch of chans) {
@@ -291,7 +296,13 @@ export function renderM3u(items, opts = {}) {
 }
 
 export function renderTxt(items, opts = {}) {
-  const chans = aggregate(items, opts.mode || 'clean');
+  let chans = aggregate(items, opts.mode || 'clean');
+  if (Array.isArray(opts.groupKeys)) {
+    const set = new Set(opts.groupKeys);
+    chans = chans.filter(c => set.has(groupKey(c.group || '直播')));
+  } else if (opts.groupKey) {
+    chans = chans.filter(c => groupKey(c.group) === opts.groupKey);
+  }
   const gmap = new Map();
   for (const ch of chans) {
     const g = ch.group || '直播';
@@ -325,6 +336,38 @@ export function renderJson(items, base, opts = {}) {
       streams: c.streams.map(s => ({ url: s.url, status: s.status, latency_ms: s.latency_ms, last_ok: s.last_ok, source: s.source })),
     })),
   };
+}
+
+// 自定义直播分组订阅：规范化配置与渲染
+export function normalizeCustomSub(raw, items, existing) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const name = cleanName(r.name, '自定义直播订阅');
+  const valid = new Set(groups(items, 'full').map(g => g.key));
+  const keys = [];
+  for (const k of (Array.isArray(r.keys) ? r.keys : String(r.keys || '').split(','))) {
+    const key = asStr(k).trim();
+    if (key && valid.has(key) && !keys.includes(key)) keys.push(key);
+    if (keys.length >= 200) break;
+  }
+  if (!keys.length) throw new Error('请至少勾选一个有效的直播分组');
+  const format = String(r.format || 'm3u').toLowerCase() === 'txt' ? 'txt' : 'm3u';
+  const mode = String(r.mode || 'clean').toLowerCase() === 'full' ? 'full' : 'clean';
+  const old = Array.isArray(existing) ? existing.find(x => x && (x.id === r.id || x.name === name)) : null;
+  return {
+    id: old ? old.id : hashId('lcs_', name + '|' + nowSec(), 8),
+    name, keys, format, mode,
+    created_at: old ? old.created_at : nowSec(),
+  };
+}
+
+export function customSubUrl(sub, base, a4 = false) {
+  const b = asStr(base).replace(/\/+$/, '');
+  return b + (a4 ? '/a4' : '') + '/live/custom/' + sub.id + '.' + (sub.format === 'txt' ? 'txt' : 'm3u');
+}
+
+export function renderCustom(items, sub, opts = {}) {
+  const o = { mode: sub.mode || 'clean', groupKeys: sub.keys || [] };
+  return sub.format === 'txt' ? renderTxt(items, o) : renderM3u(items, o);
 }
 
 // 整合进 TVBox 订阅的 lives：每个直播分组一条；a4 为 true 时 URL 走 /a4/ 前缀（Android 4.x 版）

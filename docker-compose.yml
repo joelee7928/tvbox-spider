@@ -27,7 +27,7 @@ services:
       - PLAYLIST_TOTAL_BUDGET=25
       - PLAYLIST_WORKERS=12
       - PLAYLIST_ENTRIES_TTL=120
-      # 直播源线路检测：默认每天北京时间 03:00 自动检测（管理台可改频率，保存即生效，无需重启）
+      # 直播源：默认每天北京时间 03:00 自动拉取网络源清单（auto_refresh），线路健康检测默认关闭（auto_check，按需勾选开启）
       # LIVE_CHECK_INTERVAL 仅作为「每隔固定时长」模式的默认间隔（秒）
       - LIVE_CHECK_INTERVAL=${LIVE_CHECK_INTERVAL:-3600}
       - LIVE_CHECK_TIMEOUT=${LIVE_CHECK_TIMEOUT:-10}
@@ -35,7 +35,8 @@ services:
       - LIVE_PROXY=${LIVE_PROXY:-}
       - LIVE_CHECK_WORKERS=${LIVE_CHECK_WORKERS:-16}
       - LIVE_FAIL_THRESHOLD=${LIVE_FAIL_THRESHOLD:-3}
-      - LIVE_AUTO_CHECK=${LIVE_AUTO_CHECK:-1}
+      - LIVE_AUTO_CHECK=${LIVE_AUTO_CHECK:-0}
+      - LIVE_AUTO_REFRESH=${LIVE_AUTO_REFRESH:-1}
       - LIVE_AUTO_REMOVE=${LIVE_AUTO_REMOVE:-1}
     ports:
       - "8901:8901"

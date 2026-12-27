@@ -212,13 +212,14 @@ def render_index(ctx):
             kv("失败", st.get("failed", 0)), kv("成人", st.get("adult", 0)),
         ])
         src_rows.append(
-            '<div class="src-item"><div class="src-head"><b class="src-name">%s</b><span class="tag">%s</span>'
+            '<div class="src-item"><div class="src-head"><input type="checkbox" class="src-selcb" value="%s">'
+            '<b class="src-name">%s</b><span class="tag">%s</span>'
             '<span class="mini %s">%s</span><span class="src-ops">%s'
             '<button class="btn ghost sm danger" onclick="delSrc(\'%s\')">删除</button></span></div>'
             '<code class="src-origin" title="%s">%s</code>'
             '<div class="src-stats">%s</div>'
             '<div class="src-meta">分类：%s</div>%s</div>' % (
-                esc(g.get("name")), fmt, "blue" if g.get("origin") == "url" else "amber",
+                gid, esc(g.get("name")), fmt, "blue" if g.get("origin") == "url" else "amber",
                 "网络源" if g.get("origin") == "url" else "本地源",
                 refresh_btn, gid, esc(origin), esc(origin[:140]),
                 stat_html, esc(cat_txt), sp_line))
@@ -357,6 +358,7 @@ def render_index(ctx):
         "__TOTAL__": str(len(active)), "__OK__": str(ok_cnt), "__BAD__": str(bad_cnt),
         "__WAIT__": str(wait_cnt), "__PROXY_CNT__": str(proxy_cnt), "__OK_PCT__": str(ok_pct),
         "__DUP_CNT__": str(dup_cnt), "__REMOVED_CNT__": str(removed_cnt), "__SUB_CNT__": str(len(subs)),
+        "__MULTI_CNT__": str(ctx.get("multi_count", 0)), "__LC_CNT__": str(ctx.get("live_custom_count", 0)),
         "__BASE__": base, "__CLIENT_MODE__": esc(ctx.get("client_header_mode")),
         "__HEALTH_INTERVAL__": str(ctx.get("health_interval")),
         "__AUTO_SCAN__": str(ctx.get("auto_scan")),
@@ -506,6 +508,35 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
       <div class="jar-list">__JAR_SUBS__</div>
     </div>
     <div class="panel">
+      <h2>多仓订阅生成器 <span class="mini blue">影视仓 / 月光宝盒</span></h2>
+      <p class="hint">按预设一键汇总当前订阅与网络源，生成 <code>{"urls":[{"name":"…","url":"…"}]}</code> 格式的多仓订阅；高低 Android 版本均可使用，重复点击复用已有链接。</p>
+      <div class="row" style="margin:10px 0">
+        <button class="btn primary sm" onclick="quickMulti('all')">一键全量</button>
+        <button class="btn ghost sm" onclick="quickMulti('clean')">纯净多仓</button>
+        <button class="btn ghost sm" onclick="quickMulti('versions')">全版本</button>
+        <button class="btn ghost sm" onclick="quickMulti('subs')">自建订阅</button>
+        <button class="btn ghost sm" onclick="quickMulti('net')">网络源</button>
+        <span class="msg" id="mqMsg" style="margin:0"></span>
+      </div>
+      <div id="mqLinks" class="lv-groups"></div>
+      <details class="lv-det" style="margin-top:10px">
+        <summary>自定义多仓（勾选仓地址 / 外部链接）与配置导入导出</summary>
+        <div class="lv-cfg" style="margin-top:10px">
+          <div class="lv-cfg-item"><label for="msName">名称</label><input type="text" id="msName" placeholder="如：我的多仓"></div>
+          <div class="lv-cfg-item" style="flex:2;min-width:260px"><label for="msItems">仓地址（每行一个，支持 <code>名称|链接</code> 或本站相对路径）</label>
+            <textarea id="msItems" rows="4" placeholder="/clean.json&#10;/a4/clean.json&#10;https://example.com/tvbox.json"></textarea></div>
+          <div class="lv-cfg-item"><button class="btn primary sm" onclick="createMultiSub()">生成多仓链接</button></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn ghost sm" onclick="location.href='/multi_subs/export'">导出多仓配置</button>
+          <label class="btn ghost sm filebtn" style="display:inline-flex">导入多仓配置<input type="file" id="msImportFile" accept=".json,.txt" onchange="importMultiSubFile(this)"></label>
+          <button class="btn ghost sm" onclick="copyText(BASE_URL+'/multi.json?urls=/clean.json,/a4/clean.json')">复制无状态多仓链接</button>
+          <span class="msg" id="msMsg" style="margin:0"></span>
+        </div>
+        <div id="msList" class="lv-groups" style="margin-top:10px"></div>
+      </details>
+    </div>
+    <div class="panel">
       <h2>接口</h2>
       <div class="ep-grid">
         <a class="ep" href="/plugins" target="_blank"><code>/plugins</code><span>全部站源与状态 JSON</span></a>
@@ -561,6 +592,7 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
       <div class="ep-grid" id="lvEndpoints"></div>
       <div class="row" style="margin-top:12px">
         <button class="btn ghost" onclick="loadLive()">刷新</button>
+        <button class="btn ghost" id="lvRefreshAllBtn" onclick="refreshAllLive()">拉取全部网络直播源</button>
         <button class="btn primary" id="lvAllBtn" onclick="checkAllLive()">检测全部直播源</button>
         <span class="msg" id="lvAllMsg" style="margin:0"></span>
       </div>
@@ -571,7 +603,8 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
       <h2>直播源列表 <span class="mini blue">自动检测 · 失效自动删除</span></h2>
       <p class="hint">定时自动检测默认每天北京时间凌晨 3:00 执行，可在下方自由设定频率（保存后立即生效，无需重启容器）。每条线路先直连探测（默认 6 秒），失败后再经「检测代理」重试，任一通道可用即视为有效（m3u8 校验播放列表内容，HTML 错误页判失效）；连续失败达到阈值后自动删除该线路，频道下已无线路则删除频道，整个直播源的频道全部失效则自动删除该源。网络源可点「刷新」重新拉取最新清单（保留已知线路的健康状态）。</p>
       <div class="lv-cfg" id="lvCfgBox">
-        <div class="lv-cfg-item"><label class="lv-chk"><input type="checkbox" id="lvAutoCheck"> 定时自动检测</label></div>
+        <div class="lv-cfg-item"><label class="lv-chk"><input type="checkbox" id="lvAutoCheck"> 定时自动检测（默认关闭）</label></div>
+        <div class="lv-cfg-item"><label class="lv-chk"><input type="checkbox" id="lvAutoRefresh" checked> 每天自动拉取网络源清单</label></div>
         <div class="lv-cfg-item"><label for="lvScheduleMode">检测频率</label>
           <select id="lvScheduleMode" onchange="lvScheduleToggle()">
             <option value="daily">每天固定时间（北京时间）</option>
@@ -586,6 +619,12 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
         <div class="lv-cfg-item"><button class="btn ghost sm" id="lvCfgBtn" onclick="saveLiveCfg()">保存检测设置</button></div>
         <span class="msg" id="lvCfgMsg" style="margin:0"></span>
       </div>
+      <div class="row" style="margin:8px 0">
+        <label class="lv-chk"><input type="checkbox" id="lvAllSel" onchange="lvSelectAll(this.checked)"> 全选</label>
+        <button class="btn ghost sm danger" onclick="lvBatchDelete()">勾选删除</button>
+        <button class="btn ghost sm danger" onclick="lvClearAll()">全部清除</button>
+        <span class="msg" id="lvBatchMsg" style="margin:0"></span>
+      </div>
       <div id="lvSources" class="lv-srcs"></div>
     </div>
 
@@ -594,6 +633,18 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
       <p class="hint">同名频道会合并全部直播源里的线路，每个频道、每个分组都有独立订阅链接，均可直接导入播放器作为直播源。</p>
       <h3 class="sub-h">分组订阅链接</h3>
       <div id="lvGroups" class="lv-groups"></div>
+      <h3 class="sub-h">自定义分组订阅（勾选分组合并）</h3>
+      <div class="lv-cfg" style="margin-top:6px">
+        <div class="lv-cfg-item" style="flex:2;min-width:260px"><label>勾选要合并的分组</label><div id="lvGroupPicker" class="lv-group-picker"></div></div>
+      </div>
+      <div class="lv-cfg">
+        <div class="lv-cfg-item"><label for="lcName">订阅名称</label><input type="text" id="lcName" placeholder="如：央视 + 卫视"></div>
+        <div class="lv-cfg-item"><label for="lcFormat">格式</label><select id="lcFormat"><option value="m3u">M3U</option><option value="txt">TVBox TXT</option></select></div>
+        <div class="lv-cfg-item"><label for="lcMode">内容</label><select id="lcMode"><option value="clean">纯净（过滤成人）</option><option value="full">完整</option></select></div>
+        <div class="lv-cfg-item"><button class="btn primary sm" onclick="saveLiveCustomSub()">生成自定义直播订阅</button></div>
+        <span class="msg" id="lcMsg" style="margin:0"></span>
+      </div>
+      <div id="lcList" class="lv-groups"></div>
       <h3 class="sub-h">频道订阅链接（单频道多线路）</h3>
       <div id="lvChannels" class="lv-chans"></div>
     </div>
@@ -631,6 +682,12 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
       </div>
       <div class="panel">
         <h2>已导入的外部源</h2>
+        <div class="row" style="margin:8px 0">
+          <label class="lv-chk"><input type="checkbox" id="srcAllSel" onchange="srcSelectAll(this.checked)"> 全选</label>
+          <button class="btn ghost sm danger" onclick="srcBatchDelete()">勾选删除</button>
+          <button class="btn ghost sm danger" onclick="srcClearAll()">全部清除</button>
+          <span class="msg" id="srcBatchMsg" style="margin:0"></span>
+        </div>
         <div id="srcList">__SRC_ROWS__</div>
       </div>
     </div>
@@ -805,7 +862,7 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
         <ul class="plain-list">
           <li>外部导入源 <b>__SRC_CNT__</b> 组</li>
           <li>用户 / 外部站源条目 <b>__REG_CNT__</b> 条</li>
-          <li>自定义订阅 <b>__SUB_CNT__</b> 条</li>
+          <li>自定义订阅 <b>__SUB_CNT__</b> 条 · 多仓订阅 <b>__MULTI_CNT__</b> 条 · 自定义直播订阅 <b>__LC_CNT__</b> 条</li>
           <li>用户插件文件 <b>__FILE_CNT__</b> 个</li>
         </ul>
         <div class="row"><button class="btn primary" id="btnExport" onclick="exportConfig()">导出配置文件</button>

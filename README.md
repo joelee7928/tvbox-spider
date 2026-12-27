@@ -23,7 +23,9 @@
 | **直播源（IPTV）** | 导入 M3U / TXT 直播清单，同名频道跨源合并多线路；清单拉取与线路探测均支持直连 + 代理双通道，失效自动清理 |
 | **直播订阅整合** | 输出独立 M3U / TXT / JSON 与分组、频道多源链接，并自动追加到 TVBox 订阅的 `lives` |
 | **HLS 广告过滤** | m3u8 经播放代理返回前按关键字丢弃广告切片、移除 `#EXT-X-DISCONTINUITY`，分片与子列表递归重写到代理；管理台可配置规则并在线测试，播放地址追加 `?adblock=false` 可临时关闭 |
-| **统一巡检计划** | 点播源与直播源分别设置频率（默认每天北京时间 03:00，支持每日定时 / 固定间隔 / 关闭） |
+| **统一巡检计划** | 点播源与直播源分别设置频率（默认每天北京时间 03:00，支持每日定时 / 固定间隔 / 关闭）；直播线路检测默认关闭，网络直播源每日拉取默认开启 |
+| **多仓订阅** | 影视仓 / 月光宝盒 `{"urls":[...]}` 多仓订阅，一键生成器、高低 Android 版本、配置导入导出 |
+| **自定义直播分组订阅** | 勾选多个直播分组合并生成 M3U / TXT 订阅，支持高/低版本 |
 | **配置导出 / 导入** | 一键打包源、订阅、直播源与设置为 JSON，支持合并 / 覆盖与 Docker ↔ Workers 迁移 |
 | **管理台密码** | PBKDF2 加盐哈希 + HMAC HttpOnly Cookie，改密踢出其他设备，登录限速 |
 | **公网域名** | 设置一次，订阅、解析与播放代理链接全部切换为该域名 |
@@ -71,7 +73,7 @@ docker compose up -d
 
 | 宿主机目录 | 容器内目录 | 内容 |
 | --- | --- | --- |
-| `./data` | `/data` | `registry.json`、`sources.json`、`subscriptions.json`、`live_sources.json`、`live_config.json`、`inspect_config.json`、`settings.json`（密码哈希/会话密钥/公网地址）、用户插件、日志 |
+| `./data` | `/data` | `registry.json`、`sources.json`、`subscriptions.json`、`multi_subs.json`、`live_custom_subs.json`、`live_sources.json`、`live_config.json`、`inspect_config.json`、`settings.json`（密码哈希/会话密钥/公网地址）、用户插件、日志 |
 | `./custom_plugins` | `/data/plugins_user` | 自选 `.py` 站源插件（可留空） |
 
 ```bash
@@ -327,12 +329,15 @@ crons = ["0 19 * * *"]       # UTC 19:00 = 北京时间次日 03:00
 | `/live.json` | 结构化接口：统计、分组链接、每个频道的多线路链接与线路健康状态 |
 | `/live/group/<key>.m3u` | 单个直播分组的多线路订阅（TVBox 订阅 `lives` 里每个分组指向这里） |
 | `/live/ch/<id>.m3u` | 单个频道的多源订阅：把所有直播源里的同名频道线路聚合在一起 |
+| `/live/custom/<id>.m3u` / `.txt` | 自定义分组订阅：勾选多个分组合并生成（管理台「直播源 → 自定义分组订阅」创建，支持 M3U / TVBox TXT、纯净 / 完整；加 `/a4` 前缀同样可用） |
+| `/live/custom.m3u?groups=<key1,key2>` | 无状态即时自定义订阅：按分组 key 合并，`/live/custom.txt` 输出 TXT 格式 |
 
+- 管理台「直播源 → 自定义分组订阅」可勾选任意分组、填写名称与格式后一键生成，结果保存在 `live_custom_subs`（Workers 版存 D1/KV `live_custom_subs` 键，Docker 版存 `data/live_custom_subs.json`），随全量配置导出 / 导入一起备份；API：`GET/POST /live_custom_subs`、`DELETE /live_custom_subs/<id>`。
 - 加 `?mode=full` 可包含被识别为成人 / 敏感的频道（默认 `clean` 过滤）。
 - 所有 TVBox 订阅（`/clean.json`、`/a4/clean.json`、`/full.json`、`/compat.json`、`/box.json` 等，自定义订阅除外）会自动在 `lives` 追加上述分组链接：`{"name": 分组名, "type": 0, "url": "<base>/live/group/<key>.m3u", "playerType": 1, "group": 分组名}`；Android 4.x 版输出老客户端原生嵌套格式 `[{group:"直播", channels:[{name, urls:[...]}]}]`（不含 `type` 键，兼容 takagen99/Box / OLD-TV 等）。
 - 检测为**双通道**：每条线路先直连探测（`LIVE_DIRECT_TIMEOUT` 秒），失败后再经检测代理重试（`LIVE_PROXY`，或管理台「直播源」页保存的 `data/live_config.json`，优先于环境变量）；任一通道成功即判 `ok`，并在线路记录里标明 `via=direct|proxy`，两条都失败时 `error` 会同时给出「直连 …；代理 …」两段原因。管理台可随时修改代理地址、是否先直连、并发数 `workers`、超时 `timeout`。管理台「直播源」页保存的代理同样用于**网络直播源清单的添加与刷新**：先直连拉取，失败（网络异常或 HTTP ≥400）再经代理重试，任一通道成功即可导入，并在源记录中标记 `fetch_via=direct|proxy`（Cloudflare Workers 版不支持代理回退，仅直连）。
-- 统一巡检计划（点播源 + 直播源）：管理台「系统运维 → 巡检计划」可分别设定两类的巡检频率，默认均为**每天北京时间凌晨 3:00**；支持「每天固定时间（HH:MM）」「每隔固定时长（5 分钟 ~ 7 天）」或关闭，保存后立即生效无需重启，并显示下次执行时间与最近巡检结果。计划保存在 `data/inspect_config.json`；直播源页的频率设置与此处同步。API：`GET /inspect/config`、`POST /inspect/config`（`{"target":"vod|live", "auto_check":true, "schedule_mode":"daily|interval", "check_time":"03:00", "interval_seconds":3600}`）。定时任务在单线程中按各自计划依次触发，检测过程中修改配置会即时重排。
-- 管理接口（需登录）：`GET /live_sources`（列表 / 统计 / 分组 / 链接 / 检测配置）、`POST /live_sources/config`（JSON：`proxy` / `direct` / `direct_timeout` / `timeout` / `workers` 以及巡检频率字段，落盘 `live_config.json` / `inspect_config.json`）、`POST /live_sources`（JSON `{url,name}` 添加网络源或 `{content,filename,name}` 添加本地内容，或 multipart 文件上传）、`DELETE /live_sources/<id>`、`POST /live_sources/<id>/check`（`?force=1` 阈值按 1 处理即立即清理）、`POST /live_sources/<id>/refresh`（网络源重新拉取并保留已知健康状态）、`POST /live_sources/check_all`（检测全部）。
+- 统一巡检计划（点播源 + 直播源）：管理台「系统运维 → 巡检计划」可分别设定两类的巡检频率，默认执行时间均为**每天北京时间凌晨 3:00**；点播巡检默认开启，**直播线路检测默认关闭**（`auto_check`，避免误判批量清理，需手动勾选开启）；网络直播源清单拉取 `auto_refresh` 默认开启，与线路检测解耦。支持「每天固定时间（HH:MM）」「每隔固定时长（5 分钟 ~ 7 天）」或关闭，保存后立即生效无需重启，并显示下次执行时间与最近巡检结果。计划保存在 `data/inspect_config.json`；直播源页的频率设置与此处同步。API：`GET /inspect/config`、`POST /inspect/config`（`{"target":"vod|live", "auto_check":true, "schedule_mode":"daily|interval", "check_time":"03:00", "interval_seconds":3600}`）。定时任务在单线程中按各自计划依次触发，检测过程中修改配置会即时重排。
+- 管理接口（需登录）：`GET /live_sources`（列表 / 统计 / 分组 / 链接 / 检测配置 / `custom_subs`）、`POST /live_sources/config`（JSON：`proxy` / `direct` / `direct_timeout` / `timeout` / `workers` / `auto_refresh` 以及巡检频率字段，落盘 `live_config.json` / `inspect_config.json`）、`POST /live_sources`（JSON `{url,name}` 添加网络源或 `{content,filename,name}` 添加本地内容，或 multipart 文件上传）、`DELETE /live_sources/<id>`、`POST /live_sources/batch_delete`（`{ids:[...]}` 勾选删除）、`DELETE /live_sources`（全部清除）、`POST /live_sources/refresh_all`（拉取全部网络源清单）、`POST /live_sources/<id>/check`（`?force=1` 阈值按 1 处理即立即清理）、`POST /live_sources/<id>/refresh`（网络源重新拉取并保留已知健康状态和原 ID）、`POST /live_sources/check_all`（检测全部）。点播导入源支持 `POST /sources/batch_delete`（`{ids:[...]}`）与 `DELETE /sources`（全部清除）。
 - 导入自动识别：`POST /sources/import` 传入 M3U 或 TVBox TXT 直播列表时直接归入直播源（返回 `kind=live`）；传入带 `lives` 的 TVBox JSON 时会把其中的远程直播清单 / 内嵌频道迁移为直播源并从外部源条目中移除（返回 `migrated_lives`）。
 
 ---

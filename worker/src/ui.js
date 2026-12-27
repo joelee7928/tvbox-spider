@@ -255,6 +255,17 @@ export function appPage(base, css) {
       <p class="hint">同名频道会合并全部直播源里的线路，每个频道、每个分组都有独立订阅链接，均可直接导入播放器作为直播源。</p>
       <h3 class="sub-h">分组订阅链接</h3>
       <div id="lvGroups" class="lv-groups"></div>
+      <h3 class="sub-h">自定义分组订阅（勾选多个分组合并生成）</h3>
+      <div class="row" style="flex-wrap:wrap;gap:8px;margin:8px 0">
+        <button class="btn ghost sm" onclick="lvCustomSelectAll(true)">全选分组</button>
+        <button class="btn ghost sm" onclick="lvCustomSelectAll(false)">清空勾选</button>
+        <input type="text" id="lvCustomName" placeholder="订阅名称，如：体育+港澳" style="flex:1;min-width:180px">
+        <select id="lvCustomFormat"><option value="m3u">M3U 格式</option><option value="txt">TVBox TXT 格式</option></select>
+        <select id="lvCustomMode"><option value="clean">纯净（去成人）</option><option value="full">完整</option></select>
+        <button class="btn primary sm" onclick="saveLiveCustomSub()">生成自定义订阅链接</button>
+      </div>
+      <div class="msg" id="lvCustomMsg"></div>
+      <div id="lvCustomList" class="lv-groups"></div>
       <h3 class="sub-h">频道订阅链接（单频道多线路）</h3>
       <div id="lvChannels" class="lv-chans"></div>
     </div>
@@ -960,12 +971,48 @@ function lvTag(st, via) {
   if (st === 'bad') return '<span class="lv-tag bad">失效</span>';
   return '<span class="lv-tag wait">未检测</span>';
 }
-function lvLinkRow(url, label, desc) {
+function lvLinkRow(url, label, desc, checkKey, extraOps) {
   if (!url) return '';
-  return '<div class="lv-link"><div class="lv-link-main"><b>' + h(label) + '</b><code>' + h(url) + '</code>'
+  const cb = checkKey ? '<label class="lv-cb" title="勾选加入自定义分组订阅"><input type="checkbox" class="lv-group-cb" value="' + h(checkKey) + '"></label>' : '';
+  return '<div class="lv-link">' + cb + '<div class="lv-link-main"><b>' + h(label) + '</b><code>' + h(url) + '</code>'
     + (desc ? '<span class="muted">' + h(desc) + '</span>' : '') + '</div>'
     + '<div class="lv-link-ops"><button class="btn ghost sm" data-u="' + h(url) + '" onclick="copyText(this.dataset.u)">复制</button>'
-    + '<a class="btn ghost sm" href="' + h(url) + '" target="_blank">打开</a></div></div>';
+    + '<a class="btn ghost sm" href="' + h(url) + '" target="_blank">打开</a>' + (extraOps || '') + '</div></div>';
+}
+function lvCustomSelectAll(on) {
+  document.querySelectorAll('.lv-group-cb').forEach(cb => { cb.checked = !!on; });
+}
+async function saveLiveCustomSub() {
+  const keys = Array.from(document.querySelectorAll('.lv-group-cb:checked')).map(cb => cb.value);
+  const name = (document.getElementById('lvCustomName').value || '').trim();
+  const format = document.getElementById('lvCustomFormat').value;
+  const mode = document.getElementById('lvCustomMode').value;
+  if (!keys.length) { setMsg('lvCustomMsg', 'bad', '请先勾选至少一个直播分组'); return; }
+  setMsg('lvCustomMsg', 'info', '正在生成自定义直播订阅…');
+  try {
+    const r = await fetch('/live_custom_subs', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, keys, format, mode }),
+    });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lvCustomMsg', 'bad', h(j.error || '生成失败')); return; }
+    const s = j.subscription || {};
+    setMsg('lvCustomMsg', 'ok', '已生成「' + h(s.name || '') + '」：' + h(s.url || '')
+      + (s.a4_url ? '<br><small>Android 4.x：' + h(s.a4_url) + '</small>' : ''));
+    const inp = document.getElementById('lvCustomName');
+    if (inp) inp.value = '';
+    toast('自定义直播订阅已生成', 'ok');
+    await loadLive();
+  } catch (e) { setMsg('lvCustomMsg', 'bad', '生成异常：' + h(e)); }
+}
+async function delLiveCustomSub(id) {
+  try {
+    const r = await fetch('/live_custom_subs/' + encodeURIComponent(id), { method: 'DELETE' });
+    const j = await r.json();
+    if (!j.ok) { setMsg('lvCustomMsg', 'bad', h(j.error || '删除失败')); return; }
+    setMsg('lvCustomMsg', 'ok', '自定义直播订阅已删除');
+    await loadLive();
+  } catch (e) { setMsg('lvCustomMsg', 'bad', '删除异常：' + h(e)); }
 }
 async function loadLive() {
   try {
@@ -1048,8 +1095,17 @@ function renderLive(j, lj) {
   const groups = lj.groups || [];
   const gBox = document.getElementById('lvGroups');
   if (gBox) {
-    gBox.innerHTML = groups.length ? groups.map(g => lvLinkRow(g.m3u, g.name, g.channels + ' 个频道 · ' + g.streams + ' 条线路')).join('')
+    gBox.innerHTML = groups.length ? groups.map(g => lvLinkRow(g.m3u, g.name, g.channels + ' 个频道 · ' + g.streams + ' 条线路', g.key)).join('')
       : '<div class="muted lv-empty">暂无直播分组</div>';
+  }
+  const lcsBox = document.getElementById('lvCustomList');
+  if (lcsBox) {
+    const customs = j.custom_subs || [];
+    lcsBox.innerHTML = customs.length ? customs.map(s => lvLinkRow(s.url, s.name,
+      (s.group_names || []).join('、') + ' · ' + (s.format === 'txt' ? 'TXT' : 'M3U') + (s.mode === 'full' ? ' · 完整' : ' · 纯净')
+      + (s.a4_url ? ' · Android 4.x: ' + s.a4_url : ''), '',
+      '<button class="btn ghost sm danger" data-id="' + h(s.id) + '" onclick="delLiveCustomSub(this.dataset.id)">删除</button>')).join('')
+      : '<div class="muted lv-empty">尚未生成自定义分组订阅，勾选上方分组后即可生成</div>';
   }
   const chans = lj.channels || [];
   const cBox = document.getElementById('lvChannels');

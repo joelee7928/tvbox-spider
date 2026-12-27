@@ -124,6 +124,10 @@ HJS_DIR = os.path.join(DATA_DIR, "hjs")
 SCRIPT_EXTS = (".hjs", ".js", ".mjs")
 SUBS_FILE = os.path.join(DATA_DIR, "subscriptions.json")
 CUSTOM_SUBS = []       # 自定义勾选生成的订阅：[{id, name, ids, created_at}]
+MULTI_SUBS_FILE = os.path.join(DATA_DIR, "multi_subs.json")
+MULTI_SUBS = []        # 影视仓 / 月光宝盒多仓订阅：[{id, name, items:[{name,url}], created_at}]
+LIVE_CUSTOM_FILE = os.path.join(DATA_DIR, "live_custom_subs.json")
+LIVE_CUSTOM_SUBS = []  # 勾选直播分组合并生成的自定义直播订阅
 SUBS_LOCK = threading.RLock()
 DEFAULT_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36 Edg/136.0.0.0")
@@ -167,7 +171,8 @@ LIVE_CHECK_TIMEOUT = float(os.environ.get("LIVE_CHECK_TIMEOUT", "10"))       # �
 LIVE_CHECK_WORKERS = int(os.environ.get("LIVE_CHECK_WORKERS", "16"))         # 探测并发数
 LIVE_FAIL_THRESHOLD = int(os.environ.get("LIVE_FAIL_THRESHOLD", "3"))        # 连续失败多少次后自动删除线路
 LIVE_AUTO_REMOVE = os.environ.get("LIVE_AUTO_REMOVE", "1").lower() not in ("0", "false", "no")
-LIVE_AUTO_CHECK = os.environ.get("LIVE_AUTO_CHECK", "1").lower() not in ("0", "false", "no")
+LIVE_AUTO_CHECK = os.environ.get("LIVE_AUTO_CHECK", "0").lower() not in ("0", "false", "no")
+LIVE_AUTO_REFRESH = os.environ.get("LIVE_AUTO_REFRESH", "1").lower() not in ("0", "false", "no")
 LIVE_BJ_TZ = inspect_schedule.BJ_TZ
 # 双通道检测：先直连（LIVE_DIRECT_TIMEOUT 秒），失败后再经代理重试（LIVE_PROXY / 管理台保存的 live_config.json；缺省回退到 PROXY_URLS 第一条）
 LIVE_PROXY = os.environ.get("LIVE_PROXY", "").strip() or (PROXY_URLS[0] if PROXY_URLS else "")
@@ -208,11 +213,17 @@ def _live_config_json():
     sc = INSPECT.public_json()["live"]
     out = {"interval": LIVE_CHECK_INTERVAL, "timeout": o["timeout"], "workers": o["workers"],
            "threshold": LIVE_FAIL_THRESHOLD, "auto_remove": LIVE_AUTO_REMOVE,
+           "auto_refresh": _live_auto_refresh_enabled(),
            "proxy": c.get("proxy") or "", "direct": bool(c.get("direct", True)),
            "direct_timeout": float(c.get("direct_timeout") or LIVE_DIRECT_TIMEOUT),
            "default_proxy": LIVE_PROXY, "proxy_supported": True}
     out.update(sc)
     return out
+
+
+def _live_auto_refresh_enabled():
+    c = LIVE.get_config()
+    return bool(c.get("auto_refresh", LIVE_AUTO_REFRESH))
 
 
 def _inspect_state_json():
@@ -330,6 +341,43 @@ def _scheduled_live_check():
     res = LIVE.check_all(timeout=o["timeout"], workers=o["workers"],
                          threshold=o["threshold"], auto_remove=o["auto_remove"])
     log("INSPECT live done: %s" % json.dumps(res, ensure_ascii=False)[:400])
+
+
+def refresh_all_live(silent=False):
+    """刷新全部网络直播源清单：保留原 ID 与已知线路健康状态，与健康检测解耦。"""
+    o = _live_opts()
+    items = [x for x in LIVE.all()
+             if x.get("origin") == "url" and str(x.get("url") or "").lower().startswith(("http://", "https://"))]
+    res = {"refreshed": 0, "refresh_ok": 0, "refresh_failed": 0, "errors": []}
+    for old in items:
+        res["refreshed"] += 1
+        try:
+            LIVE.refresh(old["id"], timeout=min(20, o["timeout"] + 8))
+            res["refresh_ok"] += 1
+        except Exception as e:
+            res["refresh_failed"] += 1
+            res["errors"].append("%s: %s" % (old.get("name") or old.get("url") or old["id"], e))
+    if not silent:
+        log("LIVE refresh_all: %s" % json.dumps(res, ensure_ascii=False)[:400])
+    return res
+
+
+def live_refresh_loop():
+    """默认每天北京时间 03:00 自动拉取网络直播源清单（与线路健康检测独立）。"""
+    while True:
+        try:
+            now = _dt.datetime.now(LIVE_BJ_TZ)
+            target = now.replace(hour=3, minute=0, second=0, microsecond=0)
+            if now >= target:
+                target += _dt.timedelta(days=1)
+            wait = (target - now).total_seconds()
+            time.sleep(min(wait, 3600))
+            now = _dt.datetime.now(LIVE_BJ_TZ)
+            if now >= target and _live_auto_refresh_enabled():
+                refresh_all_live()
+        except Exception as e:
+            log("live refresh loop error: %s" % e)
+            time.sleep(60)
 
 
 def inspect_loop():
@@ -2223,6 +2271,8 @@ def init_storage():
                 log("读取 registry.json 失败: %s" % e)
         load_sources()
         load_custom_subs()
+        load_multi_subs()
+        load_live_custom_subs()
         REGISTRY[:] = [dict(x) for x in BUILTIN if x["id"] not in REMOVED_SOURCES]
         seen = {x["id"] for x in REGISTRY}
         for item in saved:
@@ -3730,11 +3780,17 @@ def _android4x_config(cfg):
         sites.append(ns)
     if dropped_scripts:
         log("android4x config: skipped %d script/jar-based site(s)" % dropped_scripts)
-    lives = []
+    # OLD-TV / takagen99/Box 原生 loadLives 分支要求嵌套 {group, channels:[{name, urls:[...]}]}，
+    # 且 lives 不含 type（含 type 会走 FongMi 分支，导致低版本客户端直播列表为空）。
+    channels = []
     for lv in cfg.get("lives") or []:
-        nl = {k: lv[k] for k in _ANDROID4X_LIVE_KEYS if lv.get(k) not in (None, "")}
-        if nl.get("name") and nl.get("url"):
-            lives.append(nl)
+        name = lv.get("name")
+        url = str(lv.get("url") or "").strip()
+        if name and url:
+            if url.startswith(BASE + "/live/group/"):
+                url = BASE + "/a4" + url[len(BASE):]
+            channels.append({"name": name, "urls": [url]})
+    lives = [{"group": "直播", "channels": channels}] if channels else []
     parses = []
     for p in cfg.get("parses") or []:
         if isinstance(p, dict):
@@ -4010,6 +4066,230 @@ def delete_custom_sub(sid):
     return ok
 
 
+# ---------------------------------------------------------------------------
+# 多仓订阅（影视仓 / 月光宝盒）+ 勾选直播分组合并订阅
+# ---------------------------------------------------------------------------
+def _rand_hex(n=4):
+    return hashlib.md5(("%s|%s|%s" % (time.time(), threading.get_ident(), id(object()))).encode("utf-8")).hexdigest()[:n * 2]
+
+
+def _load_list_file(path, key):
+    if not os.path.isfile(path):
+        return []
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+        if isinstance(data, list):
+            return [x for x in data if isinstance(x, dict)]
+        if isinstance(data, dict) and isinstance(data.get(key), list):
+            return [x for x in data[key] if isinstance(x, dict)]
+    except Exception as e:
+        log("读取 %s 失败: %s" % (os.path.basename(path), e))
+    return []
+
+
+def _save_list_file(path, key, items):
+    save_json_atomic(path, {key: items})
+
+
+def load_multi_subs():
+    with SUBS_LOCK:
+        MULTI_SUBS[:] = _load_list_file(MULTI_SUBS_FILE, "subscriptions")
+
+
+def save_multi_subs():
+    with SUBS_LOCK:
+        data = list(MULTI_SUBS)
+    _save_list_file(MULTI_SUBS_FILE, "subscriptions", data)
+
+
+def load_live_custom_subs():
+    with SUBS_LOCK:
+        LIVE_CUSTOM_SUBS[:] = _load_list_file(LIVE_CUSTOM_FILE, "subscriptions")
+
+
+def save_live_custom_subs():
+    with SUBS_LOCK:
+        data = list(LIVE_CUSTOM_SUBS)
+    _save_list_file(LIVE_CUSTOM_FILE, "subscriptions", data)
+
+
+def _normalize_multi_items(items, base):
+    b = str(base or "").rstrip("/")
+    out, seen = [], set()
+    for it in (items or []):
+        u = str((it.get("url") if isinstance(it, dict) else it) or "").strip()
+        if not u or not (u.startswith(("http://", "https://")) or (u.startswith("/") and not u.startswith("//"))):
+            continue
+        if b and u.startswith(b + "/"):
+            u = u[len(b):]
+        if u in seen:
+            continue
+        seen.add(u)
+        nm = str((it.get("name") if isinstance(it, dict) else "") or "").strip()
+        if not nm:
+            nm = os.path.basename(urlparse("https://x" + u if u.startswith("/") else u).path) or "订阅"
+        out.append({"name": nm, "url": u})
+    return out
+
+
+def _resolve_multi_items(items, base, a4=False):
+    b = str(base or "").rstrip("/")
+    out, seen = [], set()
+    for it in (items or []):
+        u = str((it.get("url") if isinstance(it, dict) else it) or "").strip()
+        if u.startswith("/") and not u.startswith("//"):
+            p = u
+            if a4 and not p.startswith(("/a4/", "/live/", "/p/")):
+                p = "/a4" + p
+            elif not a4 and p.startswith("/a4/"):
+                p = p[3:]
+            u = b + p
+        elif not u.startswith(("http://", "https://")):
+            continue
+        if u in seen:
+            continue
+        seen.add(u)
+        nm = str((it.get("name") if isinstance(it, dict) else "") or "").strip()
+        if not nm:
+            nm = os.path.basename(urlparse(u).path) or "订阅"
+        out.append({"name": nm, "url": u})
+    return out
+
+
+def _multi_view(ms, base):
+    return {"id": ms.get("id"), "name": ms.get("name") or "", "items": ms.get("items") or [],
+            "count": len(ms.get("items") or []), "created_at": ms.get("created_at") or 0,
+            "url": "%s/multi/%s.json" % (base, ms.get("id")),
+            "url_a4": "%s/a4/multi/%s.json" % (base, ms.get("id"))}
+
+
+def serve_multi(handler, path, qs, client):
+    """公开多仓订阅：/multi/<id>.json、/a4/multi/<id>.json、/multi.json?urls=..."""
+    if path not in ("/multi.json", "/multi") and not path.startswith("/multi/"):
+        return None
+    if path in ("/multi.json", "/multi"):
+        raw = []
+        for key in ("u", "url"):
+            raw.extend(qs.get(key) or [])
+        for s in qs.get("urls") or []:
+            s = str(s).strip()
+            if not s:
+                continue
+            if s.startswith("[") or s.startswith("{"):
+                try:
+                    j = json.loads(s)
+                    if isinstance(j, list):
+                        raw.extend(j)
+                    elif isinstance(j, dict) and isinstance(j.get("urls"), list):
+                        raw.extend(j["urls"])
+                except Exception:
+                    pass
+            else:
+                raw.extend([x.strip() for x in s.split(",") if x.strip()])
+        items = _normalize_multi_items(raw, BASE)
+    else:
+        m = re.match(r"^/multi/([A-Za-z0-9_]+)\.json$", path)
+        if not m:
+            return None
+        with SUBS_LOCK:
+            rec = next((x for x in MULTI_SUBS if x.get("id") == m.group(1)), None)
+        if rec is None:
+            return send_json(handler, {"error": "多仓订阅不存在"}, 404)
+        items = rec.get("items") or []
+    urls = _resolve_multi_items(items, BASE, a4=(client == "android4x"))
+    if not urls:
+        return send_json(handler, {"error": "多仓订阅中没有可用的仓地址"}, 400)
+    return send_json(handler, {"urls": urls}, extra={"Cache-Control": "no-store"})
+
+
+def quick_multi_items(mode, base):
+    versions = [("纯净版", "/clean.json"), ("完整版", "/full.json"),
+                ("通用兼容版", "/compat.json"), ("Box 专用", "/box.json")]
+    with SUBS_LOCK:
+        subs = [(x.get("name") or x.get("id"), "/sub/%s.json" % x.get("id")) for x in CUSTOM_SUBS]
+        groups = list(SOURCES)
+    nets = [(g.get("name") or g.get("id"), g.get("url")) for g in groups
+            if g.get("origin") == "url" and str(g.get("url") or "").startswith(("http://", "https://"))]
+    out = []
+    if mode == "clean":
+        out = [versions[0], versions[2]]
+    elif mode == "versions":
+        out = versions
+    elif mode == "subs":
+        out = subs or [versions[0]]
+    elif mode == "net":
+        out = nets
+    else:
+        out = versions + subs + nets
+    return _normalize_multi_items([{"name": n, "url": u} for n, u in out], base)
+
+
+QUICK_MULTI_NAMES = {"all": "一键全量多仓", "clean": "一键纯净多仓", "versions": "一键版本多仓",
+                     "subs": "一键自建订阅多仓", "net": "一键网络源多仓"}
+
+
+def parse_multi_import_payload(raw, filename=""):
+    s = str(raw or "").strip()
+    if not s:
+        return []
+    default_name = os.path.splitext(os.path.basename(filename or ""))[0] or "导入多仓"
+    try:
+        parsed = json.loads(s)
+    except Exception:
+        lines = [x.strip() for x in s.splitlines() if x.strip() and not x.strip().startswith("//")]
+        items = []
+        for ln in lines:
+            parts = ln.split("|", 1)
+            items.append({"name": parts[0].strip() if len(parts) > 1 else "",
+                          "url": parts[1].strip() if len(parts) > 1 else parts[0].strip()})
+        return [{"name": default_name, "items": items}]
+    if isinstance(parsed, list):
+        return [{"name": default_name, "items": parsed}]
+    if isinstance(parsed, dict):
+        if parsed.get("schema") == "tvbox-spider-multi" or isinstance(parsed.get("subscriptions"), list):
+            return [dict(x) for x in (parsed.get("subscriptions") or []) if isinstance(x, dict)]
+        if isinstance(parsed.get("multi_subs"), list):
+            return [dict(x) for x in (parsed.get("multi_subs") or []) if isinstance(x, dict)]
+        if isinstance(parsed.get("urls"), list):
+            return [{"name": default_name, "items": parsed["urls"]}]
+    return []
+
+
+def normalize_live_custom_sub(raw, existing=None):
+    r = raw if isinstance(raw, dict) else {}
+    name = str(r.get("name") or "").strip() or "自定义直播订阅"
+    valid = {g.get("key") for g in LIVE.groups(mode="full")}
+    raw_keys = r.get("keys")
+    if not isinstance(raw_keys, list):
+        raw_keys = [x.strip() for x in str(raw_keys or "").split(",")]
+    keys = []
+    for k in raw_keys:
+        k = str(k or "").strip()
+        if k and k in valid and k not in keys:
+            keys.append(k)
+        if len(keys) >= 200:
+            break
+    if not keys:
+        raise ValueError("请至少勾选一个有效的直播分组")
+    fmt = "txt" if str(r.get("format") or "m3u").lower() == "txt" else "m3u"
+    mode = "full" if str(r.get("mode") or "clean").lower() == "full" else "clean"
+    old = next((x for x in (existing or []) if x.get("id") == r.get("id") or x.get("name") == name), None)
+    return {"id": old.get("id") if old else ("lcs_" + _rand_hex(4)),
+            "name": name, "keys": keys, "format": fmt, "mode": mode,
+            "created_at": old.get("created_at", 0) if old else int(time.time())}
+
+
+def _live_custom_url(sub, base, a4=False):
+    return "%s%s/live/custom/%s.%s" % (str(base or "").rstrip("/"), "/a4" if a4 else "",
+                                       sub.get("id"), "txt" if sub.get("format") == "txt" else "m3u")
+
+
+def _live_custom_view(sub, base):
+    gnames = [g.get("name") for g in LIVE.groups(mode="full") if g.get("key") in (sub.get("keys") or [])]
+    return dict(sub, url=_live_custom_url(sub, base), a4_url=_live_custom_url(sub, base, True),
+                group_names=gnames)
+
+
 def render_m3u(entries, title="TVBox 局域网加解密播放列表"):
     lines = ["#EXTM3U", '#EXTINF:-1 tvg-name="%s" group-title="TVBox",%s' % (title, title)]
     for e in entries:
@@ -4051,6 +4331,8 @@ def export_config_bundle():
         registry = [copy.deepcopy(x) for x in REGISTRY if x.get("source") in ("user", "ext")]
     with SUBS_LOCK:
         subs = copy.deepcopy(CUSTOM_SUBS)
+        multi_subs = copy.deepcopy(MULTI_SUBS)
+        live_custom_subs = copy.deepcopy(LIVE_CUSTOM_SUBS)
     with STATE_LOCK:
         state = {"proxy_urls": list(PROXY_URLS), "category_override": dict(CATEGORY_OVERRIDE),
                  "removed": dict(REMOVED_SOURCES), "proxy_mode": dict(PROXY_MODE)}
@@ -4068,8 +4350,9 @@ def export_config_bundle():
         "settings": {"public_base_url": SETTINGS.get_public_base()},
         "adfilter": dict(ADF.get_state().get("config") or {}),
         "sources": sources, "registry": registry, "subscriptions": subs,
+        "multi_subs": multi_subs, "live_custom_subs": live_custom_subs,
         "live_sources": copy.deepcopy(LIVE.all()),
-        "live_config": LIVE.get_config(),
+        "live_config": dict(LIVE.get_config(), auto_refresh=_live_auto_refresh_enabled()),
         "inspect_config": INSPECT.get_all(),
         "state": state, "files": files,
     }
@@ -4104,6 +4387,8 @@ def reload_runtime():
         CATEGORY_OVERRIDE.clear()
     with SUBS_LOCK:
         CUSTOM_SUBS[:] = []
+        MULTI_SUBS[:] = []
+        LIVE_CUSTOM_SUBS[:] = []
     with SOURCES_LOCK:
         SOURCES[:] = []
     clear_playlist_cache()
@@ -4137,13 +4422,16 @@ def import_config_bundle(bundle, mode="merge"):
     except Exception as e:
         log("pre-import backup failed: %s" % e)
     summary = {"mode": mode, "sources_added": 0, "sources_skipped": 0, "registry_added": 0,
-               "subscriptions_added": 0, "files_written": 0, "files_skipped": 0,
+               "subscriptions_added": 0, "multi_subs_added": 0, "live_custom_subs_added": 0,
+               "files_written": 0, "files_skipped": 0,
                "live_sources_added": 0, "live_sources_skipped": 0,
                "settings_applied": False, "adfilter_applied": False}
     b_sources = [g for g in (bundle.get("sources") or []) if isinstance(g, dict) and g.get("id")]
     b_reg = [x for x in (bundle.get("registry") or [])
              if isinstance(x, dict) and x.get("id") and x.get("source") in ("user", "ext")]
     b_subs = [x for x in (bundle.get("subscriptions") or []) if isinstance(x, dict) and x.get("id")]
+    b_multi = [x for x in (bundle.get("multi_subs") or []) if isinstance(x, dict) and x.get("id")]
+    b_lcsubs = [x for x in (bundle.get("live_custom_subs") or []) if isinstance(x, dict) and x.get("id")]
     b_files = bundle.get("files") if isinstance(bundle.get("files"), dict) else {}
     b_state = bundle.get("state") if isinstance(bundle.get("state"), dict) else {}
     b_settings = bundle.get("settings") if isinstance(bundle.get("settings"), dict) else {}
@@ -4215,7 +4503,11 @@ def import_config_bundle(bundle, mode="merge"):
     with SUBS_LOCK:
         if mode == "replace":
             CUSTOM_SUBS[:] = [dict(x) for x in b_subs]
+            MULTI_SUBS[:] = [dict(x) for x in b_multi]
+            LIVE_CUSTOM_SUBS[:] = [dict(x) for x in b_lcsubs]
             summary["subscriptions_added"] = len(CUSTOM_SUBS)
+            summary["multi_subs_added"] = len(MULTI_SUBS)
+            summary["live_custom_subs_added"] = len(LIVE_CUSTOM_SUBS)
         else:
             seen = {x.get("id") for x in CUSTOM_SUBS}
             for x in b_subs:
@@ -4223,6 +4515,18 @@ def import_config_bundle(bundle, mode="merge"):
                     CUSTOM_SUBS.append(dict(x))
                     seen.add(x.get("id"))
                     summary["subscriptions_added"] += 1
+            seen_m = {x.get("id") for x in MULTI_SUBS}
+            for x in b_multi:
+                if x.get("id") not in seen_m:
+                    MULTI_SUBS.append(dict(x))
+                    seen_m.add(x.get("id"))
+                    summary["multi_subs_added"] += 1
+            seen_l = {x.get("id") for x in LIVE_CUSTOM_SUBS}
+            for x in b_lcsubs:
+                if x.get("id") not in seen_l:
+                    LIVE_CUSTOM_SUBS.append(dict(x))
+                    seen_l.add(x.get("id"))
+                    summary["live_custom_subs_added"] += 1
     # 3) 运行状态 / 公网地址 / 广告过滤
     with STATE_LOCK:
         if mode == "replace":
@@ -4276,7 +4580,7 @@ def import_config_bundle(bundle, mode="merge"):
     lc = bundle.get("live_config")
     if isinstance(lc, dict) and lc:
         try:
-            LIVE.set_config({k: lc[k] for k in ("proxy", "direct", "direct_timeout", "timeout", "workers") if k in lc})
+            LIVE.set_config({k: lc[k] for k in ("proxy", "direct", "direct_timeout", "timeout", "workers", "auto_refresh") if k in lc})
             sched = {k: lc[k] for k in inspect_schedule.KEYS if k in lc}
             if sched:
                 INSPECT.set("live", sched)
@@ -4295,12 +4599,16 @@ def import_config_bundle(bundle, mode="merge"):
     save_sources()
     save_registry()
     save_custom_subs()
+    save_multi_subs()
+    save_live_custom_subs()
     save_state()
     reload_runtime()
     summary["total_live_sources"] = len(LIVE.all())
     summary["total_sources"] = len(SOURCES)
     summary["total_registry"] = len([x for x in REGISTRY if x.get("source") in ("user", "ext")])
     summary["total_subscriptions"] = len(CUSTOM_SUBS)
+    summary["total_multi_subs"] = len(MULTI_SUBS)
+    summary["total_live_custom_subs"] = len(LIVE_CUSTOM_SUBS)
     summary["base"] = BASE
     log("CONFIG imported mode=%s summary=%s" % (mode, json.dumps(summary, ensure_ascii=False)))
     return summary
@@ -4312,7 +4620,9 @@ def is_public_path(path, qs):
                 "/health", "/parse", "/danmaku"):
         return True
     if path.startswith(("/p/", "/api/", "/hjs/", "/live/", "/m3u/", "/json/",
-                        "/localProxy/", "/danmaku/", "/sub/", "/jar/")):
+                        "/localProxy/", "/danmaku/", "/sub/", "/jar/", "/multi/")):
+        return True
+    if path in ("/multi.json", "/multi"):
         return True
     if path.startswith(("/a4/", "/android4x/", "/hi/", "/modern/")):
         return True
@@ -4341,6 +4651,8 @@ def index_html():
         proxy_mode = dict(PROXY_MODE)
         removed = dict(REMOVED_SOURCES)
     sinfo = SETTINGS.info()
+    with SUBS_LOCK:
+        multi_count, live_custom_count = len(MULTI_SUBS), len(LIVE_CUSTOM_SUBS)
     return dashboard.render_index({
         "base": BASE,
         "env_base": ENV_BASE,
@@ -4373,6 +4685,7 @@ def index_html():
                                spider_label=spider_label(x.get("spider")))
                           for x in list(CUSTOM_SUBS)],
         "adfilter": ADF.get_state(),
+        "multi_count": multi_count, "live_custom_count": live_custom_count,
     })
 
 
@@ -4614,8 +4927,9 @@ class Handler(BaseHTTPRequestHandler):
             return send_json(self, {"error": "导入失败: %s" % e}, 400)
 
     # ------------------------------------------------------------------ 直播源
-    def _serve_live_agg(self, path, q, client):
-        """公开直播订阅：/live.m3u、/live.txt、/live.json、单频道 /live/ch/<id>.m3u、分组 /live/group/<key>.m3u。"""
+    def _serve_live_agg(self, path, qs, q, client):
+        """公开直播订阅：/live.m3u、/live.txt、/live.json、单频道 /live/ch/<id>.m3u、
+        分组 /live/group/<key>.m3u、自定义分组 /live/custom/<id>.m3u|txt 与 /live/custom.m3u|txt。"""
         mode = "full" if str(q("mode") or "").lower() in ("full", "1", "true", "all") else "clean"
         try:
             if path == "/live.m3u":
@@ -4634,6 +4948,25 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 return send_bytes(self, 200, LIVE.render_m3u(group_key=m.group(1), mode=mode),
                                   "application/vnd.apple.mpegurl; charset=utf-8")
+            m = re.match(r"^/live/custom\.(m3u|txt)$", path)
+            if m:
+                keys = []
+                for val in (qs.get("groups") or []) + (qs.get("keys") or []) + (qs.get("group") or []):
+                    keys.extend([x.strip() for x in val.split(",") if x.strip()])
+                ctype = ("application/vnd.apple.mpegurl; charset=utf-8" if m.group(1) == "m3u" else "text/plain; charset=utf-8")
+                body = LIVE.render_m3u(mode=mode, group_keys=keys) if m.group(1) == "m3u" else LIVE.render_txt(mode=mode, group_keys=keys)
+                return send_bytes(self, 200, body, ctype)
+            m = re.match(r"^/live/custom/([A-Za-z0-9_]+)\.(m3u|txt)$", path)
+            if m:
+                with SUBS_LOCK:
+                    rec = next((x for x in LIVE_CUSTOM_SUBS if x.get("id") == m.group(1)), None)
+                if rec is None:
+                    return send_bytes(self, 404, "custom live subscription not found", "text/plain; charset=utf-8")
+                fmt, md = m.group(2), rec.get("mode") or "clean"
+                keys = rec.get("keys") or []
+                ctype = ("application/vnd.apple.mpegurl; charset=utf-8" if fmt == "m3u" else "text/plain; charset=utf-8")
+                body = LIVE.render_m3u(mode=md, group_keys=keys) if fmt == "m3u" else LIVE.render_txt(mode=md, group_keys=keys)
+                return send_bytes(self, 200, body, ctype)
         except Exception as e:
             log("serve live agg failed: %s" % e)
             return send_bytes(self, 500, "live playlist error", "text/plain; charset=utf-8")
@@ -4641,18 +4974,48 @@ class Handler(BaseHTTPRequestHandler):
 
     def _handle_live_sources(self, path, qs, q):
         if path == "/live_sources" and self.command == "GET":
+            with SUBS_LOCK:
+                lcs = [_live_custom_view(x, BASE) for x in LIVE_CUSTOM_SUBS]
             return send_json(self, {
                 "ok": True, "base": BASE,
                 "sources": LIVE.list_summary(), "stats": LIVE.stats(), "groups": LIVE.groups(),
+                "custom_subs": lcs,
                 "endpoints": {"m3u": BASE + "/live.m3u", "txt": BASE + "/live.txt", "json": BASE + "/live.json",
                               "tvbox": BASE + "/clean.json", "tvbox_a4": BASE + "/a4/clean.json"},
                 "config": _live_config_json()})
+        if path == "/live_sources" and self.command == "DELETE":
+            with LIVE.item_lock:
+                total = len(LIVE.items)
+                LIVE.items = []
+                LIVE.save()
+            return send_json(self, {"ok": True, "removed": total, "sources": LIVE.list_summary(), "stats": LIVE.stats()})
+        if path == "/live_sources/batch_delete" and self.command == "POST":
+            try:
+                body = json.loads(self._read_body().decode("utf-8") or "{}")
+                ids = set(str(x) for x in (body.get("ids") or []) if x)
+                if not ids:
+                    return send_json(self, {"ok": False, "error": "请先勾选要删除的直播源"}, 400)
+                with LIVE.item_lock:
+                    before = len(LIVE.items)
+                    LIVE.items = [x for x in LIVE.items if x.get("id") not in ids]
+                    removed = before - len(LIVE.items)
+                    LIVE.save()
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            return send_json(self, {"ok": True, "removed": removed,
+                                    "sources": LIVE.list_summary(), "stats": LIVE.stats()})
+        if path == "/live_sources/refresh_all" and self.command == "POST":
+            try:
+                res = refresh_all_live()
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            return send_json(self, dict({"ok": True, "sources": LIVE.list_summary(), "stats": LIVE.stats()}, **res))
         if path == "/live_sources/config" and self.command == "POST":
             try:
                 body = json.loads(self._read_body().decode("utf-8") or "{}")
                 if not isinstance(body, dict):
                     raise ValueError("配置格式错误")
-                patch = {k: body[k] for k in ("proxy", "direct", "direct_timeout", "timeout", "workers") if k in body}
+                patch = {k: body[k] for k in ("proxy", "direct", "direct_timeout", "timeout", "workers", "auto_refresh") if k in body}
                 if patch:
                     LIVE.set_config(patch)
                 sched = {k: body[k] for k in inspect_schedule.KEYS if k in body}
@@ -4661,6 +5024,38 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
             return send_json(self, {"ok": True, "config": _live_config_json()})
+        if path == "/live_custom_subs" and self.command == "GET":
+            with SUBS_LOCK:
+                items = [_live_custom_view(x, BASE) for x in LIVE_CUSTOM_SUBS]
+            return send_json(self, {"ok": True, "items": items, "total": len(items)})
+        if path == "/live_custom_subs" and self.command == "POST":
+            try:
+                body = json.loads(self._read_body().decode("utf-8") or "{}")
+                with SUBS_LOCK:
+                    sub = normalize_live_custom_sub(body, LIVE_CUSTOM_SUBS)
+                    idx = next((i for i, x in enumerate(LIVE_CUSTOM_SUBS) if x.get("id") == sub["id"]), -1)
+                    if idx >= 0:
+                        LIVE_CUSTOM_SUBS[idx] = sub
+                    else:
+                        LIVE_CUSTOM_SUBS.append(sub)
+                    total = len(LIVE_CUSTOM_SUBS)
+                    save_live_custom_subs()
+                    view = _live_custom_view(sub, BASE)
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            return send_json(self, {"ok": True, "subscription": view, "total": total})
+        m = re.match(r"^/live_custom_subs/([A-Za-z0-9_]+)$", path)
+        if m and self.command == "DELETE":
+            with SUBS_LOCK:
+                before = len(LIVE_CUSTOM_SUBS)
+                LIVE_CUSTOM_SUBS[:] = [x for x in LIVE_CUSTOM_SUBS if x.get("id") != m.group(1)]
+                removed = before - len(LIVE_CUSTOM_SUBS)
+                if removed:
+                    save_live_custom_subs()
+                total = len(LIVE_CUSTOM_SUBS)
+            if not removed:
+                return send_json(self, {"ok": False, "error": "自定义直播订阅不存在"}, 404)
+            return send_json(self, {"ok": True, "total": total})
         if path == "/live_sources/check_all" and self.command == "POST":
             try:
                 force = str(q("force") or "") in ("1", "true", "True")
@@ -4842,6 +5237,158 @@ class Handler(BaseHTTPRequestHandler):
                 groups = list(SOURCES)
             return send_json(self, {"total": len(groups), "formats": ["json", "m3u", "txt", "m3u8"],
                                     "sources": [source_summary(g) for g in groups]})
+        if path == "/sources" and self.command == "DELETE":
+            with SOURCES_LOCK:
+                ids = [g.get("id") for g in SOURCES]
+            for sid in ids:
+                remove_source(sid)
+            return send_json(self, {"ok": True, "removed": len(ids), "total": 0})
+        if path == "/sources/batch_delete" and self.command == "POST":
+            try:
+                body = json.loads(self._read_body().decode("utf-8") or "{}")
+                ids = [str(x) for x in (body.get("ids") or []) if x]
+                if not ids:
+                    return send_json(self, {"ok": False, "error": "请先勾选要删除的导入源"}, 400)
+                removed = 0
+                for sid in ids:
+                    if remove_source(sid):
+                        removed += 1
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            with SOURCES_LOCK:
+                total = len(SOURCES)
+            return send_json(self, {"ok": True, "removed": removed, "total": total})
+        if path == "/multi_subs" and self.command == "GET":
+            with SUBS_LOCK:
+                items = [_multi_view(x, BASE) for x in MULTI_SUBS]
+            return send_json(self, {"ok": True, "subscriptions": items, "total": len(items)})
+        if path == "/multi_subs" and self.command == "POST":
+            try:
+                body = json.loads(self._read_body().decode("utf-8") or "{}")
+                items = _normalize_multi_items(body.get("items") or [], BASE)
+                if not items:
+                    return send_json(self, {"ok": False, "error": "请至少填写一个有效的仓地址（http(s):// 或本站相对路径）"}, 400)
+                if len(items) > 50:
+                    return send_json(self, {"ok": False, "error": "单个多仓订阅最多支持 50 个仓"}, 400)
+                with SUBS_LOCK:
+                    rec = {"id": "multi_" + _rand_hex(4),
+                           "name": str(body.get("name") or "").strip() or ("多仓订阅 %d" % (len(MULTI_SUBS) + 1)),
+                           "items": items, "created_at": int(time.time())}
+                    MULTI_SUBS.append(rec)
+                    total = len(MULTI_SUBS)
+                    save_multi_subs()
+                    view = _multi_view(rec, BASE)
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            return send_json(self, {"ok": True, "subscription": view, "total": total})
+        if path == "/multi_subs/quick" and self.command == "POST":
+            try:
+                body = json.loads(self._read_body().decode("utf-8") or "{}")
+                mode = body.get("mode") if body.get("mode") in QUICK_MULTI_NAMES else "all"
+                items = quick_multi_items(mode, BASE)
+                for it in _normalize_multi_items(body.get("extra") or [], BASE):
+                    if not any(x["url"] == it["url"] for x in items):
+                        items.append(it)
+                if not items:
+                    return send_json(self, {"ok": False, "error": "当前没有可加入多仓的订阅或网络源，请先导入再生成"}, 400)
+                if len(items) > 50:
+                    return send_json(self, {"ok": False, "error": "单个多仓订阅最多支持 50 个仓"}, 400)
+                name = str(body.get("name") or "").strip() or QUICK_MULTI_NAMES[mode]
+                with SUBS_LOCK:
+                    existing = next((x for x in MULTI_SUBS if x.get("name") == name
+                                     and json.dumps(x.get("items") or [], ensure_ascii=False) == json.dumps(items, ensure_ascii=False)), None)
+                    if existing:
+                        return send_json(self, {"ok": True, "reused": True, "subscription": _multi_view(existing, BASE),
+                                                "total": len(MULTI_SUBS)})
+                    rec = {"id": "multi_" + _rand_hex(4), "name": name, "items": items, "created_at": int(time.time())}
+                    MULTI_SUBS.append(rec)
+                    total = len(MULTI_SUBS)
+                    save_multi_subs()
+                    view = _multi_view(rec, BASE)
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            return send_json(self, {"ok": True, "reused": False, "subscription": view, "total": total})
+        if path == "/multi_subs/export" and self.command == "GET":
+            with SUBS_LOCK:
+                items = [dict(x) for x in MULTI_SUBS if not q("id") or x.get("id") == q("id")]
+            if q("id") and not items:
+                return send_json(self, {"ok": False, "error": "多仓订阅不存在"}, 404)
+            bundle = {"schema": "tvbox-spider-multi", "version": 1, "app": "tvbox-spider",
+                      "exported_at": int(time.time()),
+                      "subscriptions": [{"id": x.get("id"), "name": x.get("name") or "",
+                                         "items": x.get("items") or [], "created_at": x.get("created_at") or 0}
+                                        for x in items]}
+            fname = "tvbox-spider-multi-%s.json" % time.strftime("%Y%m%d-%H%M%S")
+            return send_bytes(self, 200, json_bytes(bundle), "application/json; charset=utf-8",
+                              {"Content-Disposition": 'attachment; filename="%s"' % fname})
+        if path == "/multi_subs/import" and self.command == "POST":
+            try:
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                filename = ""
+                if "multipart/form-data" in ctype:
+                    files, fields = parse_multipart(ctype, self._read_body())
+                    if not files:
+                        return send_json(self, {"ok": False, "error": "请选择要导入的多仓配置文件"}, 400)
+                    raw = _decode_text(files[0][1])
+                    filename, mode = files[0][0], fields.get("mode") or "merge"
+                else:
+                    raw = self._read_body().decode("utf-8", "replace")
+                    mode = "merge"
+                    if len(raw) > 20 * 1024 * 1024:
+                        return send_json(self, {"ok": False, "error": "配置文件超过 20MB 限制"}, 400)
+                    try:
+                        j = json.loads(raw)
+                        if isinstance(j, dict) and isinstance(j.get("config"), dict):
+                            raw, mode = json.dumps(j["config"], ensure_ascii=False), j.get("mode") or mode
+                        elif isinstance(j, dict) and j.get("mode"):
+                            mode = j["mode"]
+                    except Exception:
+                        pass
+                filename = str(filename or "").split("\\")[-1].split("/")[-1]
+                incoming = parse_multi_import_payload(raw, filename)
+                norm = []
+                for x in incoming:
+                    items = _normalize_multi_items(x.get("items") or [], BASE)
+                    if not items or len(items) > 50:
+                        continue
+                    sid = str(x.get("id") or "")
+                    norm.append({"id": sid if re.match(r"^[A-Za-z0-9_]+$", sid) else ("multi_" + _rand_hex(4)),
+                                 "name": str(x.get("name") or "").strip() or (os.path.splitext(filename)[0] or "导入多仓"),
+                                 "items": items, "created_at": int(x.get("created_at") or time.time())})
+                if not norm:
+                    return send_json(self, {"ok": False, "error": "未识别到有效的多仓配置（支持导出包、影视仓/月光宝盒 {\"urls\":[...]} 或每行一个地址）"}, 400)
+                mode = "replace" if str(mode).lower() in ("replace", "overwrite", "覆盖") else "merge"
+                with SUBS_LOCK:
+                    cur = [] if mode == "replace" else list(MULTI_SUBS)
+                    ids = {x.get("id") for x in cur}
+                    added = skipped = 0
+                    for x in norm:
+                        if x["id"] in ids:
+                            skipped += 1
+                            continue
+                        cur.append(x)
+                        ids.add(x["id"])
+                        added += 1
+                    MULTI_SUBS[:] = cur
+                    save_multi_subs()
+                    views = [_multi_view(x, BASE) for x in cur]
+            except Exception as e:
+                return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
+            return send_json(self, {"ok": True,
+                                    "summary": {"mode": mode, "added": added, "skipped": skipped, "total": len(views)},
+                                    "subscriptions": views})
+        m = re.match(r"^/multi_subs/([A-Za-z0-9_]+)$", path)
+        if m and self.command == "DELETE":
+            with SUBS_LOCK:
+                before = len(MULTI_SUBS)
+                MULTI_SUBS[:] = [x for x in MULTI_SUBS if x.get("id") != m.group(1)]
+                removed = before - len(MULTI_SUBS)
+                if removed:
+                    save_multi_subs()
+                total = len(MULTI_SUBS)
+            if not removed:
+                return send_json(self, {"ok": False, "error": "多仓订阅不存在"}, 404)
+            return send_json(self, {"ok": True, "total": total})
         if path == "/sources/import" and self.command == "POST":
             body = self._read_body()
             ctype = (self.headers.get("Content-Type") or "").lower()
@@ -5105,8 +5652,12 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return send_json(self, {"ok": False, "error": "%s: %s" % (type(e).__name__, e)}, 400)
                 return send_json(self, dict(_inspect_state_json(), saved=True))
-            if path.startswith("/live_sources"):
+            if path.startswith("/live_sources") or path.startswith("/live_custom_subs"):
                 res = self._handle_live_sources(path, qs, q)
+                if res is not None:
+                    return res
+            if path.startswith("/multi_subs"):
+                res = self._handle_plugin_mgmt(path, qs, q)
                 if res is not None:
                     return res
             if path == "/config/export" and self.command == "GET":
@@ -5239,8 +5790,14 @@ class Handler(BaseHTTPRequestHandler):
                 if not fname or not os.path.isfile(fp):
                     return send_bytes(self, 404, "script not found", "text/plain; charset=utf-8")
                 return send_bytes(self, 200, read_bytes(fp), "application/javascript; charset=utf-8")
-            if path in ("/live.m3u", "/live.txt", "/live.json") or re.match(r"^/live/(ch|group)/[a-z0-9_]+\.m3u$", path):
-                return self._serve_live_agg(path, q, client)
+            if path.startswith("/multi/") or path in ("/multi.json", "/multi"):
+                res = serve_multi(self, path, qs, client)
+                if res is not None:
+                    return res
+            if (path in ("/live.m3u", "/live.txt", "/live.json")
+                    or re.match(r"^/live/(ch|group)/[a-z0-9_]+\.m3u$", path)
+                    or re.match(r"^/live/custom(\.[a-z0-9]+|/[A-Za-z0-9_]+\.(m3u|txt))$", path)):
+                return self._serve_live_agg(path, qs, q, client)
             m = re.match(r"^/live/([a-z0-9_]+)\.(m3u|txt)$", path)
             if m:
                 item = find_item(m.group(1))
@@ -5488,6 +6045,7 @@ def main():
     log("BASE=%s (public=%s)" % (BASE, SETTINGS.get_public_base() or "-"))
     threading.Thread(target=auto_scan_loop, name="plugin-auto-scan", daemon=True).start()
     threading.Thread(target=inspect_loop, name="source-inspect", daemon=True).start()
+    threading.Thread(target=live_refresh_loop, name="live-refresh", daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
     with REGISTRY_LOCK:
