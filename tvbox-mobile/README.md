@@ -5,10 +5,7 @@
 > TVBox JSON / M3U / TXT 源或 `.py` 站源插件，自动解析、分类、去重，
 > 输出多版本订阅链接。
 
-本包做的是：**把上面这个原本跑在 Docker / NAS 上的 Python 服务，
-改成可以在 Android 手机上跑的版本**。服务本身是纯 Python
-（`app/main.py` 用 Python 标准库 `ThreadingHTTPServer`，监听
-`0.0.0.0:8901`），不需要 Docker，所以在手机上用 Termux 就能跑。
+本包做的是：把本项目 改成可以在 Android 手机上跑的版本。服务本身是纯 Python （app/main.py 用 Python 标准库 ThreadingHTTPServer，监听 0.0.0.0:8901），不需要 Docker，所以在手机上用 Termux 就能跑。
 
 ## 重要说明：这不是一个编译好的 APK
 
