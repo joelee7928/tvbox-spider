@@ -310,8 +310,11 @@ def render_index(ctx):
                 esc(c), bg, fg, esc(c), len(pick_by_cat[c]), esc(c), esc(c), "".join(pick_by_cat[c])))
     pick_html = "".join(pick_groups) or '<div class="empty sm">暂无可选站源</div>'
 
+    # 不可用的 jar 分组（404/损坏）直接跳过，不在管理台展示
+    usable_spiders = [r for r in (ctx.get("spiders") or []) if r.get("jar_ok") is not False]
+
     sp_opts = ['<option value="">自动（跟随所选透传站所属仓库占比最大的 spider.jar）</option>']
-    for rec in (ctx.get("spiders") or []):
+    for rec in usable_spiders:
         nm = "、".join((rec.get("names") or [])[:4])
         label = "%s · %s（%d 个透传站）" % (rec.get("jar") or "spider.jar", nm or "未知仓库", int(rec.get("count") or 0))
         sp_opts.append('<option value="%s">%s</option>' % (esc(rec.get("spider")), esc(label)))
@@ -319,18 +322,12 @@ def render_index(ctx):
     spider_opts_html = "".join(sp_opts)
 
     jar_rows = []
-    for rec in (ctx.get("spiders") or []):
+    for rec in usable_spiders:
         su = rec.get("sub_url") or ""
         if not su:
             continue
         nm = "、".join((rec.get("names") or [])[:3])
         full = base + esc(su)
-        if rec.get("jar_ok") is False:
-            jar_rows.append(
-                '<div class="jar-row bad"><span class="tag">%s</span>'
-                '<div class="jar-meta"><span>jar 地址不可用（404/损坏），该组 %d 个透传站已被剔除</span></div></div>' % (
-                    esc(rec.get("jar") or "spider.jar"), int(rec.get("count") or 0)))
-            continue
         full_a4 = base + "/a4" + esc(su)
         jar_rows.append(
             '<div class="jar-row"><span class="tag">%s</span>'
@@ -659,7 +656,7 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
     <div class="tabpane active" id="tab-net">
       <div class="panel">
         <h2>导入网络 / 本地源</h2>
-        <p class="hint">支持单仓 JSON / 多仓 / M3U / TXT / .hjs / .js，自动去重、分类、透传 UA/Referer。</p>
+        <p class="hint">支持单仓 JSON / 多仓 / M3U / M3U8 / TXT / .hjs / .js，自动分类、透传 UA/Referer；与已有站源重复时，使用当前导入的覆盖原有。</p>
         <div class="row" style="margin-top:12px">
           <input type="text" id="srcUrl" placeholder="网络源地址：http://example.com/tvbox/config.json" style="flex:1;min-width:280px">
         </div>
@@ -694,9 +691,9 @@ _SKELETON = r"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
     <div class="tabpane" id="tab-py">
       <div class="panel">
         <h2>导入 .py 插件站源</h2>
-        <p class="hint">支持拖拽文件夹 / 多选文件，自动递归子目录并去重。</p>
+        <p class="hint">支持拖拽文件夹 / 多选文件，自动递归子目录；重复的 .py 插件由当前导入覆盖原有。</p>
         <div class="drop" id="drop" style="margin-top:12px">
-          <p>将 .py 文件或整个文件夹拖到此处，或点击下方按钮选择；子目录会自动递归识别，同名 / 同站内容自动去重</p>
+          <p>将 .py 文件或整个文件夹拖到此处，或点击下方按钮选择；子目录会自动递归识别，同名 / 同站内容重复时以当前导入覆盖原有</p>
           <label class="filebtn">选择文件夹<input type="file" id="dir" webkitdirectory directory multiple></label>
           <label class="filebtn alt">选择 .py 文件<input type="file" id="files" multiple accept=".py"></label>
           <div class="msg" id="msg"></div>

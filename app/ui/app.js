@@ -188,13 +188,13 @@ async function uploadList(list, paths) {
   const fd = new FormData();
   list.forEach((f, i) => { fd.append('files', f); paths.push(paths[i] || f.webkitRelativePath || f.name); });
   fd.append('paths', JSON.stringify(paths));
-  setMsg('msg', 'info', '正在解析并导入 ' + list.length + ' 个 .py，自动去重中…');
+  setMsg('msg', 'info', '正在解析并导入 ' + list.length + ' 个 .py，重复自动覆盖中…');
   try {
     const r = await fetch('/plugins/import/batch', { method: 'POST', body: fd });
     const j = await r.json();
-    let html = '共 ' + j.total + ' 个：成功 <b>' + j.imported_count + '</b>，重复跳过 <b>' + j.duplicate_count + '</b>，失败 <b>' + j.failed_count + '</b>';
+    let html = '共 ' + j.total + ' 个：成功 <b>' + j.imported_count + '</b>，重复覆盖 <b>' + j.duplicate_count + '</b>，失败 <b>' + j.failed_count + '</b>';
     if (j.duplicates && j.duplicates.length) {
-      html += '<br><small>重复：' + j.duplicates.map(d => h(d.file) + ' → ' + h(d.existing_name)).slice(0, 6).join('；') + '</small>';
+      html += '<br><small>已覆盖：' + j.duplicates.map(d => h(d.file) + ' → ' + h(d.existing_name)).slice(0, 6).join('；') + '</small>';
     }
     if (j.failed && j.failed.length) {
       html += '<br><small style="color:var(--bad)">失败：' + j.failed.map(d => h(d.file) + ': ' + h(d.error)).slice(0, 4).join('；') + '</small>';
@@ -233,7 +233,7 @@ function renderSrcQueue() {
       + '<span class="qsize">' + h(fmtSize(f.size)) + '</span>'
       + '<button type="button" class="qx" title="移除该文件" data-i="' + i + '" onclick="queueRemove(this.dataset.i)">×</button></div>';
   });
-  html += '</div><div class="queue-sum">已选 <b>' + SRC_Q.length + '</b> 个待导入文件，共 ' + h(fmtSize(tot)) + '；点击「开始导入」后自动解析、去重、分类</div>';
+  html += '</div><div class="queue-sum">已选 <b>' + SRC_Q.length + '</b> 个待导入文件，共 ' + h(fmtSize(tot)) + '；点击「开始导入」后自动解析、重复项以当前导入覆盖原有、分类</div>';
   q.innerHTML = html;
   ops.style.display = 'flex';
 }
@@ -401,7 +401,7 @@ function startSrcImport() {
     const p = Math.round(e.loaded / e.total * 100);
     const bar = document.getElementById('progBar'), txt = document.getElementById('progText');
     if (bar) bar.style.width = p + '%';
-    if (txt) txt.textContent = (p >= 100 ? '上传完成，正在解析、去重、分类（多仓 JSON 可能较慢，请稍候）…' : ('正在上传 ' + p + '%…'));
+    if (txt) txt.textContent = (p >= 100 ? '上传完成，正在解析、重复项覆盖原有、分类（多仓 JSON 可能较慢，请稍候）…' : ('正在上传 ' + p + '%…'));
   };
   xhr.onload = function () {
     ops.querySelectorAll('button').forEach(b => b.disabled = false);

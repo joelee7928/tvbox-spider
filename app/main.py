@@ -1076,34 +1076,65 @@ def build_ext_dedup_index():
     return idx
 
 
+def _overwrite_ext_duplicate(ctx, it, rec=None):
+    """覆盖导入：移除重复的旧外部/用户源，使当前导入生效。内置插件不删。"""
+    if it.get("source") in ("ext", "user"):
+        _purge_registry_item_locked(it)
+        emptied = []
+        with SOURCES_LOCK:
+            for g in SOURCES:
+                ents = g.get("entries") or []
+                ne = [e for e in ents if e.get("pid") != it["id"] and e.get("eid") != it.get("eid_key")]
+                if len(ne) != len(ents):
+                    g["entries"] = ne
+                    if not ne:
+                        emptied.append(g.get("id"))
+            if emptied:
+                SOURCES[:] = [g for g in SOURCES if g.get("id") not in emptied]
+        with CACHE_LOCK:
+            clear_playlist_cache()
+        log("EXT DUPLICATE OVERWRITE -> %s (%s)" % (it["id"], it.get("name")))
+    if rec is not None and rec in ctx["index"]:
+        ctx["index"].remove(rec)
+
+
 def ext_dup_check(ctx, name, domains=(), api_base=""):
-    """返回 (existing_item, reason) 或 (None, '')。"""
+    """返回 (existing_item, reason) 或 (None, '')；force 模式下覆盖重复旧源。"""
     if not DEDUP_ENABLED:
         return None, ""
     full = name_full_key(name)
     tokens = name_tokens(name) | ({full} if full else set())
     doms = {d for d in (domains or ()) if d}
     host = urlparse(api_base or "").netloc.lower() if api_base else ""
-    for rec in ctx["index"]:
+    for rec in list(ctx["index"]):
         it = rec["item"]
+        hit = ""
         if host and (host in rec["domains"] or host == urlparse(it.get("api_base") or "").netloc.lower()):
-            return it, "上游域名相同（%s）" % host
-        if doms and rec["domains"]:
+            hit = "上游域名相同（%s）" % host
+        elif doms and rec["domains"]:
             inter = doms & rec["domains"]
             if inter:
                 union = doms | rec["domains"]
                 if len(doms) <= 2 or (len(inter) / float(len(union))) >= DEDUP_DOMAIN_JACCARD:
-                    return it, "上游域名相同（%s）" % ", ".join(sorted(inter)[:2])
-        if full and full in rec["full"]:
-            return it, "站名相同（%s）" % full
+                    hit = "上游域名相同（%s）" % ", ".join(sorted(inter)[:2])
+        if not hit and full and full in rec["full"]:
+            hit = "站名相同（%s）" % full
         # 与已有 .py 站源比对：候选站名包含已有站名（如「瓜子影视」含「瓜子」），仅对 >=3 字站名启用
-        if it.get("source") != "ext":
+        if not hit and it.get("source") != "ext":
             for tk in tokens:
                 if len(tk) < 3:
                     continue
                 for fk in rec["full"]:
                     if len(fk) >= 3 and fk in tk:
-                        return it, "站名相同（%s）" % fk
+                        hit = "站名相同（%s）" % fk
+                        break
+                if hit:
+                    break
+        if hit:
+            if ctx.get("force"):
+                _overwrite_ext_duplicate(ctx, it, rec)
+                continue
+            return it, hit
     return None, ""
 
 
@@ -1364,7 +1395,8 @@ def ext_home_data(item, data):
 def ext_player_content(item, target):
     hdr = norm_headers(item.get("headers") or {})
     ctx = make_ctx(hdr, proxy=PROXY_MODE.get(item["id"]), lock=True)
-    return {"parse": 0, "url": proxy_url(target, ctx=ctx), "header": hdr, "flag": ""}
+    u = proxy_url(target, ctx=ctx)
+    return {"parse": 0, "url": u, "playUrl": u, "header": hdr, "flag": ""}
 
 
 def expand_plugin_play(pid, res, limit=3):
@@ -1406,7 +1438,7 @@ def ext_resolve_play_url(item, pid, flag=""):
     if pid.startswith(("http://", "https://")):
         return pid
     stype = int(item.get("site_type", 1) or 1)
-    data, err = ext_api_call(item, {"ac": "detail" if stype != 0 else "videolist", "ids": pid})
+    data, err = ext_api_call(item, {"ac": "detail" if stype != 0 else "videolist", "ids": pid}, timeout=8)
     if err or not isinstance(data, dict):
         return ""
     for v in data.get("list") or []:
@@ -2019,8 +2051,8 @@ def _detect_source_format(filename, text):
 
 
 def import_source_bytes(content, filename="", origin="file", url="", ua="", referer="",
-                        name="", group_id=None, force=False):
-    """解析并导入外部源（JSON / M3U / TXT）；返回导入结果 dict。"""
+                        name="", group_id=None, force=True):
+    """解析并导入外部源（JSON / M3U / TXT / HJS / JS）；重复时默认用当前导入覆盖原有。"""
     if isinstance(content, str):
         content = content.encode("utf-8")
     if not content:
@@ -2034,7 +2066,15 @@ def import_source_bytes(content, filename="", origin="file", url="", ua="", refe
         content = text.encode("utf-8")
     fmt = _detect_source_format(filename, text)
     origin_key = url if (origin == "url" and url) else ("file:" + (filename or "upload"))
-    src_id = group_id or _new_src_id(origin_key + "|" + str(len(content)))
+    src_id = group_id or ""
+    if not src_id and origin == "file" and filename:
+        # 同名文件重复导入时复用原分组 id，确保新内容覆盖旧内容（含长度变化）
+        with SOURCES_LOCK:
+            hit = next((g.get("id") for g in SOURCES
+                        if g.get("origin") == "file" and g.get("filename") == filename), None)
+        src_id = hit or _new_src_id(origin_key + "|" + str(len(content)))
+    if not src_id:
+        src_id = _new_src_id(origin_key + "|" + str(len(content)))
     display = str(name or "").strip() or os.path.basename(str(filename or url or "").split("?")[0]) or "外部源"
     # ---- 直播源自动识别：M3U / TXT 直播列表直接归入「直播源」（按频道聚合多线路） ----
     if fmt in ("m3u", "txt") and _live_looks_like_list(text, fmt):
@@ -2055,12 +2095,13 @@ def import_source_bytes(content, filename="", origin="file", url="", ua="", refe
             parsed = {"sites": parsed}
     else:
         parsed = None
-    if group_id:
-        remove_source_items(src_id)
+    # 覆盖导入：先清理同分组的旧条目，避免同名文件重导后残留旧站源
+    remove_source_items(src_id)
+    _idx = [r for r in build_ext_dedup_index() if r["item"].get("src_id") != src_id]
     ctx = {"src_id": src_id, "format": fmt, "name": display, "entries": [], "force": force,
            "ua": str(ua or "").strip(), "referer": str(referer or "").strip(), "base_url": url or "",
            "config": {"spider": "", "parses": [], "flags": [], "rules": None, "dns": None, "hostlist": None},
-           "index": build_ext_dedup_index(), "live_channels": 0}
+           "index": _idx, "live_channels": 0}
     if fmt == "json":
         ctx["kind"] = "tvbox_json"
         _parse_json_into_ctx(ctx, parsed, url or "")
@@ -2169,7 +2210,7 @@ def import_source_bytes(content, filename="", origin="file", url="", ua="", refe
     return {"ok": True, "source": source_summary(group), "migrated_lives": migrated_lives}
 
 
-def import_source_url(url, name="", ua="", referer="", group_id=None, force=False):
+def import_source_url(url, name="", ua="", referer="", group_id=None, force=True):
     url = str(url or "").strip()
     if not url.startswith(("http://", "https://")):
         raise ValueError("网络源地址需以 http:// 或 https:// 开头")
@@ -2398,8 +2439,40 @@ def load_plugins():
     os.chdir(APP_DIR)
 
 
-def import_user_plugin(filename, content, force=False, relpath=None):
-    """校验并保存用户 .py，立即装载生效；默认自动拦截重复源。relpath 支持子目录。"""
+def _purge_registry_item_locked(item):
+    """在已持有 REGISTRY_LOCK 时彻底移除一个旧条目（覆盖导入用）。"""
+    if item is None:
+        return
+    pid = item["id"]
+    with REGISTRY_LOCK:
+        REGISTRY[:] = [x for x in REGISTRY if x["id"] != pid]
+    if item.get("source") == "user":
+        try:
+            p = plugin_path(item)
+            if p and os.path.isfile(p):
+                os.remove(p)
+        except Exception:
+            pass
+    try:
+        call_plugin(pid, "destroy")
+    except Exception:
+        pass
+    PLUGINS.pop(pid, None)
+    PLUGIN_LOCKS.pop(pid, None)
+    PLUGIN_STATUS.pop(pid, None)
+    with DUPLICATE_LOCK:
+        DUPLICATES.pop(pid, None)
+        DUPLICATES.pop("file:" + str(item.get("file") or ""), None)
+    with HEALTH_LOCK:
+        HEALTH.pop(pid, None)
+    with STATE_LOCK:
+        PROXY_MODE.pop(pid, None)
+    with SOURCES_LOCK:
+        SOURCES[:] = [g for g in SOURCES if g.get("id") != pid]
+
+
+def import_user_plugin(filename, content, force=True, relpath=None):
+    """校验并保存用户 .py，立即装载生效；重复时默认用当前导入覆盖原有源。relpath 支持子目录。"""
     filename = safe_filename(filename)
     save_rel = str(relpath or filename).replace("\\", "/").lstrip("/")
     if not save_rel.lower().endswith(".py"):
@@ -2420,10 +2493,17 @@ def import_user_plugin(filename, content, force=False, relpath=None):
             if x.get("source") == "user" and x.get("file") == save_rel:
                 item = x
                 break
-        if not force:
-            dup, reason = find_duplicate(filename, content,
-                                         exclude_pid=item["id"] if item else None)
-            if dup is not None:
+        dup, reason = find_duplicate(filename, content,
+                                     exclude_pid=item["id"] if item else None)
+        if dup is not None:
+            if force:
+                # 覆盖模式：删除旧的重复用户/外部源，保留当前导入；内置插件不删，仅跳过重复拦截
+                if dup.get("source") in ("user", "ext"):
+                    _purge_registry_item_locked(dup)
+                    log("DUPLICATE OVERWRITE %s -> %s (%s)" % (save_rel, dup["id"], reason))
+                else:
+                    log("DUPLICATE OVERRIDE %s -> builtin %s (%s)" % (save_rel, dup["id"], reason))
+            else:
                 log("DUPLICATE REJECT %s -> %s (%s)" % (save_rel, dup["id"], reason))
                 with DUPLICATE_LOCK:
                     DUPLICATES["file:" + save_rel] = {"of": dup["id"], "reason": reason,
@@ -2450,8 +2530,7 @@ def import_user_plugin(filename, content, force=False, relpath=None):
                 DUPLICATES.pop(item["id"], None)
         save_registry()
     ok = load_one(item)
-    if force:
-        dedup_scan_all()
+    # 重复项已在覆盖分支里就地删除并清理 DUPLICATES，无需全量重扫（450+ 源会耗时 ~30s）
     return {"id": item["id"], "file": save_rel, "ok": ok,
             "duplicate": False, "forced": bool(force),
             "error": PLUGIN_STATUS.get(item["id"], {}).get("error", ""),
@@ -2618,6 +2697,7 @@ def wrap_play_result(pid, res, allow_retry=False, flag=""):
     if url.startswith(("http://", "https://")):
         ctx = make_ctx(hdr, proxy=PROXY_MODE.get(pid))
         out["url"] = proxy_url(url, ctx=ctx)
+        out["playUrl"] = out["url"]
         out["parse"] = 0
         # header 同时返回给客户端，TVBox 播放器会把 UA/Referer 带到局域网代理，
         # 代理再透传给上游；m3u8 子请求则自动使用 ctx 中的头。
@@ -2627,6 +2707,7 @@ def wrap_play_result(pid, res, allow_retry=False, flag=""):
         # 由容器侧代理再次尝试解密，避免 Android 端拿到外网/非标准地址。
         qs = urlencode({"sp": pid, "pid": url, "flag": flag or ""})
         out["url"] = "%s/proxy?%s" % (BASE, qs)
+        out["playUrl"] = out["url"]
         out["header"] = hdr
     else:
         out["header"] = hdr
@@ -4837,9 +4918,10 @@ class Handler(BaseHTTPRequestHandler):
         return fwd or (self.client_address[0] if self.client_address else "")
 
     def _is_https(self):
-        if (self.headers.get("X-Forwarded-Proto") or "").lower().split(",")[0].strip() == "https":
-            return True
-        return SETTINGS.get_public_base().startswith("https://")
+        fwd = (self.headers.get("X-Forwarded-Proto") or "").lower().split(",")[0].strip()
+        if fwd:
+            return fwd == "https"
+        return False
 
     def _authed(self):
         cookies = app_settings.Settings.parse_cookies(self.headers.get("Cookie"))
@@ -5398,23 +5480,25 @@ class Handler(BaseHTTPRequestHandler):
                     if not files:
                         return send_json(self, {"error": "未收到文件"}, 400)
                     results = []
+                    f_ov = str(fields.get("force", "1")).lower() not in ("0", "false", "no")
                     for fn, content in files:
                         try:
                             results.append(import_source_bytes(content, filename=fn, origin="file",
                                                                ua=fields.get("ua", ""), referer=fields.get("referer", ""),
-                                                               name=fields.get("name", "")))
+                                                               name=fields.get("name", ""), force=f_ov))
                         except Exception as e:
                             results.append({"ok": False, "filename": fn, "error": str(e)})
                     one = results[0].get("source") if len(results) == 1 and results[0].get("ok") else None
                     return send_json(self, {"ok": True, "results": results, "source": one})
                 j = json.loads(body.decode("utf-8") or "{}")
+                f_ov = bool(j.get("force", True))
                 if j.get("url"):
                     res = import_source_url(j["url"], name=j.get("name", ""), ua=j.get("ua", ""),
-                                            referer=j.get("referer", ""), force=bool(j.get("force")))
+                                            referer=j.get("referer", ""), force=f_ov)
                 elif j.get("content"):
                     res = import_source_bytes(j["content"], filename=j.get("filename") or "source.txt",
                                               origin="file", ua=j.get("ua", ""), referer=j.get("referer", ""),
-                                              name=j.get("name", ""), force=bool(j.get("force")))
+                                              name=j.get("name", ""), force=f_ov)
                 else:
                     return send_json(self, {"error": "缺少 url 或文件内容"}, 400)
                 return send_json(self, res)
@@ -5425,10 +5509,12 @@ class Handler(BaseHTTPRequestHandler):
             ctype = self.headers.get("Content-Type") or ""
             files, fields = parse_multipart(ctype, body)
             results = []
+            f_ov = str(fields.get("force", "1")).lower() not in ("0", "false", "no")
             for fn, content in files:
                 try:
                     res = import_source_bytes(content, filename=fn, origin="file",
-                                              ua=fields.get("ua", ""), referer=fields.get("referer", ""))
+                                              ua=fields.get("ua", ""), referer=fields.get("referer", ""),
+                                              force=f_ov)
                     results.append({"ok": True, "filename": fn, "source": res.get("source")})
                 except Exception as e:
                     results.append({"ok": False, "filename": fn, "error": str(e)})
@@ -5491,7 +5577,7 @@ class Handler(BaseHTTPRequestHandler):
                 paths = json.loads(fields.get("paths") or "[]")
             except Exception:
                 pass
-            force = (fields.get("force") or q("force", "0")).lower() in ("1", "true", "yes")
+            force = str(fields.get("force") or q("force", "1")).lower() not in ("0", "false", "no")
             imported, duplicates, failed = [], [], []
             for i, (fn, content) in enumerate(files):
                 rel = str(paths[i] if i < len(paths) and paths[i] else fn)
@@ -5543,7 +5629,7 @@ class Handler(BaseHTTPRequestHandler):
                 except Exception as e:
                     return send_json(self, {"error": "JSON 解析失败: %s" % e}, 400)
             try:
-                force = q("force", "0").lower() in ("1", "true", "yes")
+                force = q("force", "1").lower() not in ("0", "false", "no")
                 res = import_user_plugin(fname, content, force=force)
                 return send_json(self, res, 200 if (res["ok"] or res.get("duplicate")) else 400)
             except Exception as e:
@@ -5965,6 +6051,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
     def _api(self, pid, qs, q):
+        _ac = q("ac") or ""
+        if _ac in ("detail", "detailContent", "play", "playerContent") or q("ids"):
+            log("API %s %s" % (pid, self.path[:300]))
         if pid not in PLUGINS:
             item = find_item(pid)
             if item is not None and item.get("source") == "ext":
@@ -6048,6 +6137,7 @@ def main():
     threading.Thread(target=live_refresh_loop, name="live-refresh", daemon=True).start()
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
+    srv.request_queue_size = 128
     with REGISTRY_LOCK:
         total = len(REGISTRY)
     log("READY %s (client_header_mode=%s, loaded=%d/%d, user_dir=%s)"

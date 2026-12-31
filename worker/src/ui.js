@@ -274,7 +274,7 @@ export function appPage(base, css) {
   <section class="view" id="view-import">
     <div class="panel">
       <h2>导入网络 / 本地源</h2>
-      <p class="hint">支持 TVBox 单仓 / 多仓 JSON、M3U、TXT 源（HTTP/HTTPS 地址或本地文件），自动分类与成人识别。Workers 版不支持 .py 插件，如需 .py 站源请使用 Docker 部署。</p>
+      <p class="hint">支持 TVBox 单仓 / 多仓 JSON、M3U、TXT 源（HTTP/HTTPS 地址或本地文件），自动分类与成人识别。<b>Cloudflare Workers 版不支持 .py 插件，也不能透传</b>：依赖 spider.jar 的透传站（<code>csp_*</code> / <code>.hjs</code> / <code>.js</code> 脚本站）仅在订阅中原样交给客户端解析，Workers 服务端无法执行或校验，客户端未配置对应 jar 或 jar 不可用时无法播放。不能透传的站可改用「通用兼容版」订阅（剔除依赖 jar 的透传站），或部署 Docker 版。</p>
       <div class="row" style="margin-top:12px">
         <input type="text" id="srcUrl" placeholder="网络源地址：http://example.com/tvbox/config.json" style="flex:1;min-width:280px">
       </div>
@@ -760,6 +760,11 @@ async function delMultiSub(id) {
 }
 
 /* ---------- 导入源 ---------- */
+// Cloudflare Workers 不能执行/校验 spider.jar 透传站，导入处统一备注清楚
+function cantRelayNote(st) {
+  var n = (st && st.client) || 0;
+  return n > 0 ? '<div class="src-meta warn">注意：含 ' + n + ' 个不能透传的站（依赖客户端 spider.jar / csp_* / .hjs 脚本），Cloudflare Workers 版仅在订阅中透传给客户端，无法在服务端执行或校验；客户端未装对应 jar 或 jar 不可用时无法播放，可改用「通用兼容版」订阅剔除。</div>' : '';
+}
 function renderSrcList() {
   var el = document.getElementById('srcList');
   if (!S.sources.length) { el.innerHTML = '<div class="empty sm">尚未导入外部源</div>'; srcSelHint(); return; }
@@ -774,7 +779,7 @@ function renderSrcList() {
       '<div class="src-stats"><span class="kv">站点 <b>' + (st.sites || 0) + '</b></span><span class="kv">API <b>' + (st.api || 0) + '</b></span>' +
       '<span class="kv">透传 <b>' + (st.client || 0) + '</b></span><span class="kv">直播 <b>' + (st.live || 0) + '</b></span>' +
       '<span class="kv">成人 <b>' + (st.adult || 0) + '</b></span></div>' +
-      '<div class="src-meta">分类：' + h(cats.join(' · ') || '—') + '</div></div>';
+      '<div class="src-meta">分类：' + h(cats.join(' · ') || '—') + '</div>' + cantRelayNote(st) + '</div>';
   }).join('');
 }
 function srcSelIds() {
@@ -826,7 +831,8 @@ async function importSrcUrl() {
     var j = await api('/sources/import', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: u, ua: document.getElementById('srcUa').value.trim(), referer: document.getElementById('srcRef').value.trim() }) });
     var st = (j.source && j.source.stats) || {};
-    setMsg('srcMsg', 'ok', '导入成功：' + h(j.source ? j.source.name : '') + ' · 站点 ' + (st.sites || 0) + '（API ' + (st.api || 0) + ' / 透传 ' + (st.client || 0) + '） · 直播 ' + (st.live || 0));
+    setMsg('srcMsg', 'ok', '导入成功：' + h(j.source ? j.source.name : '') + ' · 站点 ' + (st.sites || 0) + '（API ' + (st.api || 0) + ' / 透传 ' + (st.client || 0) + '） · 直播 ' + (st.live || 0) +
+      (st.client > 0 ? '<br><small>备注：其中 ' + st.client + ' 个不能透传（依赖客户端 spider.jar / csp_* / .hjs 脚本），Cloudflare Workers 版无法在服务端执行或校验，客户端未装对应 jar 将无法播放，可改用「通用兼容版」订阅剔除。</small>' : ''));
     toast('导入成功', 'ok'); document.getElementById('srcUrl').value = ''; await loadAll();
   } catch (e) { setMsg('srcMsg', 'bad', '导入失败：' + h(e.message || e)); }
   btn.disabled = false; btn.textContent = '导入网络源';
@@ -842,7 +848,8 @@ async function importSrcFiles(files) {
       var text = await f.text();
       var j = await api('/sources/import', { method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: text, filename: f.name, ua: document.getElementById('srcUa').value.trim(), referer: document.getElementById('srcRef').value.trim() }) });
-      ok++; msgs.push(f.name + '：站点 ' + ((j.source && j.source.stats && j.source.stats.sites) || 0));
+      var fst = (j.source && j.source.stats) || {};
+      ok++; msgs.push(f.name + '：站点 ' + (fst.sites || 0) + (fst.client > 0 ? '（含 ' + fst.client + ' 个不能透传的透传站，Workers 版需客户端 spider.jar，未装将无法播放）' : ''));
     } catch (e) { fail++; msgs.push(f.name + '：' + (e.message || e)); }
   }
   setMsg('srcMsg', fail ? 'warn' : 'ok', '完成：成功 ' + ok + '，失败 ' + fail + (msgs.length ? '<br><small>' + msgs.map(h).join('；') + '</small>' : ''));
