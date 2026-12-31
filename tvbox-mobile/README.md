@@ -1,10 +1,5 @@
 # TVBox Spider · 手机版（Android + Termux）
 
-> 来源项目：https://github.com/joelee7928/tvbox-spider（公开、MIT 协议）
-> 这是一个**不含任何站源**的 TVBox 订阅聚合与播放代理后端：导入你自己的
-> TVBox JSON / M3U / TXT 源或 `.py` 站源插件，自动解析、分类、去重，
-> 输出多版本订阅链接。
-
 本包做的是：把本项目 改成可以在 Android 手机上跑的版本。服务本身是纯 Python （app/main.py 用 Python 标准库 ThreadingHTTPServer，监听 0.0.0.0:8901），不需要 Docker，所以在手机上用 Termux 就能跑。
 
 ## 重要说明：这不是一个编译好的 APK
