@@ -1,0 +1,1 @@
+{"background_color":"#111827","description":"TVBox Spider 手机版快捷控制页：打开管理台、复制订阅链接、检查服务状态。服务本身在 Termux 里运行。","display":"standalone","icons":[],"name":"TVBox Spider · 手机控制页","short_name":"TVBox 控制","start_url":"./index.html","theme_color":"#111827"}
