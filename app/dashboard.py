@@ -6,6 +6,7 @@
 import html
 import os
 import time
+from urllib.parse import urlparse
 
 CATEGORIES = ("影视", "短剧", "音乐", "直播", "动漫", "成人", "其他")
 CAT_COLORS = {
@@ -37,6 +38,15 @@ def _jar_base(spider):
 
 def esc(s):
     return html.escape(str(s or ""), quote=True)
+
+
+def _sub_path(su):
+    """把 sub_url 归一化成以 / 开头的路径；已是完整 URL 时仅保留路径，避免域名重复拼接。"""
+    s = str(su or "").strip()
+    if s.startswith(("http://", "https://")):
+        u = urlparse(s)
+        s = (u.path or "/") + ("?" + u.query if u.query else "")
+    return s if s.startswith("/") else "/" + s
 
 
 def _dual_rows(base, hi_path, a4_path):
@@ -323,9 +333,10 @@ def render_index(ctx):
 
     jar_rows = []
     for rec in usable_spiders:
-        su = rec.get("sub_url") or ""
-        if not su:
+        raw_su = str(rec.get("sub_url") or "").strip()
+        if not raw_su:
             continue
+        su = _sub_path(raw_su)
         nm = "、".join((rec.get("names") or [])[:3])
         full = base + esc(su)
         full_a4 = base + "/a4" + esc(su)
