@@ -20,6 +20,7 @@ import zipfile
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import threading
@@ -49,6 +50,7 @@ CLIENT_HEADER_MODE = os.environ.get("CLIENT_HEADER_MODE", "override")  # overrid
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 PLUGIN_DIR = os.environ.get("PLUGIN_DIR") or os.path.join(APP_DIR, "plugins")
 USER_PLUGIN_DIR = os.path.join(DATA_DIR, "plugins_user")
+BUILTIN_BACKUP_DIR = os.path.join(DATA_DIR, "builtin_backup")
 REGISTRY_FILE = os.path.join(DATA_DIR, "registry.json")
 LOCAL_PROXY_MARK = "http://127.0.0.1:1/__LOCAL_PROXY__"
 AUTO_SCAN_INTERVAL = int(os.environ.get("AUTO_SCAN_INTERVAL", "20"))
@@ -3012,6 +3014,8 @@ def hard_delete_source(pid, reason="", blacklist_builtin=False):
             p = plugin_path(item)
             try:
                 if os.path.isfile(p):
+                    os.makedirs(BUILTIN_BACKUP_DIR, exist_ok=True)
+                    shutil.copy2(p, os.path.join(BUILTIN_BACKUP_DIR, pid + ".py"))
                     os.remove(p)
             except Exception:
                 pass
@@ -3249,6 +3253,14 @@ def restore_source(pid):
         save_state()
     b = next((x for x in BUILTIN if x["id"] == pid), None)
     if b:
+        bak = os.path.join(BUILTIN_BACKUP_DIR, pid + ".py")
+        try:
+            if os.path.isfile(bak):
+                p = plugin_path(b)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                shutil.copy2(bak, p)
+        except Exception as e:
+            log("恢复内置源备份失败 %s: %s" % (pid, e))
         with REGISTRY_LOCK:
             if not any(x["id"] == pid for x in REGISTRY):
                 REGISTRY.append(dict(b))
@@ -5684,9 +5696,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"^/plugins/([a-z0-9_]+)$", path)
         if m and self.command == "DELETE":
             pid = m.group(1)
-            if remove_user_plugin(pid):
-                return send_json(self, {"ok": True, "removed": pid})
-            return send_json(self, {"error": "仅可删除用户导入的插件"}, 404)
+            with REGISTRY_LOCK:
+                item = next((x for x in REGISTRY if x["id"] == pid), None)
+            src = (item or {}).get("source") or "builtin"
+            if src not in ("user", "builtin"):
+                return send_json(self, {"error": "仅可删除用户导入或内置站源"}, 404)
+            if hard_delete_source(pid, "管理台手动删除", blacklist_builtin=True):
+                return send_json(self, {"ok": True, "removed": pid, "source": src})
+            return send_json(self, {"error": "站源不存在或删除失败"}, 404)
         return None
 
     def _dispatch(self):

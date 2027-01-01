@@ -446,7 +446,7 @@ async function setCat(id, cat) {
   else toast('分类修改失败', 'bad');
 }
 async function delPlugin(id) {
-  if (!confirm('删除用户插件 ' + id + ' ?')) return;
+  if (!confirm('删除站源 ' + id + ' ?\n内置源删除后会加入黑名单，重启不会恢复（可在「已删除记录」中恢复）。')) return;
   const r = await fetch('/plugins/' + id, { method: 'DELETE' });
   if (r.ok) { toast('已删除', 'ok'); setTimeout(() => location.reload(), 400); }
   else toast('删除失败', 'bad');

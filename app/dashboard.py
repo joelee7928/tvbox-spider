@@ -140,6 +140,8 @@ def render_index(ctx):
             klabel = {"api": "外部·API适配", "client": "外部·客户端透传", "live": "外部·直播",
                       "live_ref": "外部·直播清单"}.get(kind, "外部")
             badges.append('<span class="mini blue">%s</span>' % klabel)
+        elif p.get("source") == "builtin":
+            badges.append('<span class="mini">内置源</span>')
         if p.get("adult"):
             badges.append('<span class="mini red">成人</span>')
         if p.get("duplicate_of"):
@@ -164,8 +166,9 @@ def render_index(ctx):
             links = ('<a class="lnk" href="/api/%s?ac=home" target="_blank">API</a>%s'
                      '<a class="lnk" href="/m3u/%s.m3u" target="_blank">M3U</a>%s'
                      '<a class="lnk" href="/json/%s.json" target="_blank">JSON</a>' % (pid, sep, pid, sep, pid))
-            if p.get("source") == "user":
-                links += '%s<a class="lnk danger" href="#" onclick="delPlugin(\'%s\');return false">删除</a>' % (sep, pid)
+            if p.get("source") in ("user", "builtin"):
+                dlabel = "删除内置源" if p.get("source") == "builtin" else "删除"
+                links += '%s<a class="lnk danger" href="#" onclick="delPlugin(\'%s\');return false">%s</a>' % (sep, pid, dlabel)
         key = esc((str(p.get("name") or "") + " " + str(p.get("orig") or "") + " " + str(p.get("id") or "")).lower())
         cards.append(
             '<article class="card%s" data-cat="%s" data-status="%s" data-proxy="%s" data-dup="%s" '
