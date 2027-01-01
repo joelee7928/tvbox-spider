@@ -2875,9 +2875,16 @@ def serve_target(handler, target, ctx_headers, proxy=None, ctx_lock=False):
             if r.headers.get(k):
                 resp_headers[k] = r.headers[k]
         cl = r.headers.get("Content-Length")
+        ctype = r.headers.get("Content-Type") or "application/octet-stream"
+        # 部分上游把 HLS 分片伪装为 image/png 等类型，严格校验 MIME 的播放器会拒播
+        ct_main = ctype.split(";")[0].strip().lower()
+        if len(first) >= 376 and first[0] == 0x47 and first[188] == 0x47 and ct_main != "video/mp2t":
+            ctype = "video/mp2t"
+        elif first[4:8] == b"ftyp" and ct_main != "video/mp4":
+            ctype = "video/mp4"
         try:
             handler.send_response(r.status_code)
-            handler.send_header("Content-Type", r.headers.get("Content-Type") or "application/octet-stream")
+            handler.send_header("Content-Type", ctype)
             handler.send_header("Access-Control-Allow-Origin", "*")
             for k, v in resp_headers.items():
                 handler.send_header(k, v)
