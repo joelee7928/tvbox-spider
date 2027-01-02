@@ -238,7 +238,8 @@ export function appPage(base, css) {
         </div>
         <div class="lv-cfg-item"><label for="lvWorkers">并发</label><input type="number" id="lvWorkers" min="1" max="64" placeholder="16"></div>
         <div class="lv-cfg-item"><label for="lvTimeout">超时(秒)</label><input type="number" id="lvTimeout" min="2" max="30" step="1" placeholder="8"></div>
-        <div class="lv-cfg-item"><button class="btn ghost sm" id="lvCfgBtn" onclick="saveLiveCfg()">保存检测设置</button></div>
+        <div class="lv-cfg-item" style="align-items:flex-start;width:100%"><label for="lvGroupMap" title="按行顺序优先匹配，# 开头为注释">分组映射规则</label><textarea id="lvGroupMap" rows="3" placeholder="每行一条：源组名[|频道关键字]=目标组名，* 匹配任意源组名&#10;例：三网央卫视gslb1|CCTV=央视&#10;例：三网央卫视gslb1|卫视=卫视" spellcheck="false"></textarea></div>
+        <div class="lv-cfg-item"><button class="btn ghost sm" id="lvCfgBtn" onclick="saveLiveCfg()">保存直播设置</button></div>
         <span class="msg" id="lvCfgMsg" style="margin:0"></span>
       </div>
       <div class="toolbar" style="margin:12px 0 6px">
@@ -1092,6 +1093,7 @@ function renderLive(j, lj) {
   setV('lvScheduleMode', c.schedule_mode || 'daily');
   setV('lvCheckTime', c.check_time || '03:00');
   setV('lvIntervalMin', Math.round((c.interval_seconds || 3600) / 60));
+  setV('lvGroupMap', c.group_map || '');
   lvScheduleToggle();
   const ac = document.getElementById('lvAutoCheck');
   if (ac) ac.checked = c.auto_check === true;
@@ -1311,11 +1313,13 @@ async function saveLiveCfg() {
   const scheduleMode = (document.getElementById('lvScheduleMode').value || 'daily');
   const checkTime = (document.getElementById('lvCheckTime').value || '').trim();
   const intervalMin = parseInt(document.getElementById('lvIntervalMin').value, 10) || 0;
+  const groupMap = (document.getElementById('lvGroupMap').value || '').trim();
   if (proxy && !/^(https?|socks5h?):\/\/[^\s/]+$/i.test(proxy)) { setMsg('lvCfgMsg', 'bad', '代理地址格式应为 http://主机:端口，例如 http://192.168.1.100:7893'); return; }
   if (autoCheck && scheduleMode === 'daily' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(checkTime)) { setMsg('lvCfgMsg', 'bad', '请选择每日执行时间（北京时间 24 小时制）'); return; }
   if (autoCheck && scheduleMode === 'interval' && (intervalMin < 5 || intervalMin > 10080)) { setMsg('lvCfgMsg', 'bad', '固定间隔需在 5 ~ 10080 分钟（7 天）之间'); return; }
+  if (groupMap.length > 4000) { setMsg('lvCfgMsg', 'bad', '分组映射规则过长（最多 4000 字符）'); return; }
   const payload = { proxy: proxy, direct: direct, workers: workers, timeout: timeout,
-    auto_refresh: autoRefresh, auto_check: autoCheck, schedule_mode: scheduleMode };
+    auto_refresh: autoRefresh, auto_check: autoCheck, schedule_mode: scheduleMode, group_map: groupMap };
   if (scheduleMode === 'daily') payload.check_time = checkTime;
   else payload.interval_seconds = intervalMin * 60;
   const b = document.getElementById('lvCfgBtn');
@@ -1327,13 +1331,13 @@ async function saveLiveCfg() {
     });
     const j = await r.json();
     if (!j.ok) { setMsg('lvCfgMsg', 'bad', h(j.error || '保存失败')); return; }
-    setMsg('lvCfgMsg', 'ok', '检测设置已保存');
-    toast('检测设置已保存', 'ok');
+    setMsg('lvCfgMsg', 'ok', '直播设置已保存');
+    toast('直播设置已保存', 'ok');
     await loadLive();
   } catch (e) {
     setMsg('lvCfgMsg', 'bad', '保存异常：' + h(e));
   } finally {
-    if (b) { b.disabled = false; b.textContent = '保存检测设置'; }
+    if (b) { b.disabled = false; b.textContent = '保存直播设置'; }
   }
 }
 async function checkAllLive() {

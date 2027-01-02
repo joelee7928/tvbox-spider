@@ -937,7 +937,7 @@ async function serveSub(request, url, routePath, clientHint, ctx) {
   const base = baseOf(request, ctx);
   if (!Array.isArray(opts.includeIds)) {
     // 直播源按频道聚合后的分组链接整合进订阅 lives（自定义订阅仅输出勾选站源，不含直播源）
-    opts.extraLives = live.tvboxLives(ctx.liveSources || [], base, { mode: opts.mode, a4: opts.client === 'android4x' });
+    opts.extraLives = live.tvboxLives(ctx.liveSources || [], base, Object.assign({ mode: opts.mode, a4: opts.client === 'android4x' }, liveGroupOpts(ctx)));
   }
   const state = { sources: ctx.sources, base, catOverrides: ctx.settings.cat_overrides || {} };
   const out = core.buildSubscription(state, opts);
@@ -964,7 +964,12 @@ function liveCfg(ctx) {
     cron_note: 'Workers 定时计划由 wrangler.toml 的 crons 控制（默认每天北京时间 03:00）；修改时间点需重新部署',
     // Cloudflare Workers 的 fetch 不支持任意 HTTP 代理，故检测仅直连
     proxy: '', direct: true, direct_timeout: 0, proxy_supported: false,
+    group_map: String(saved.group_map || ''),
   };
+}
+
+function liveGroupOpts(ctx) {
+  return { group_map: String((ctx.liveConfig || {}).group_map || '') };
 }
 
 function liveEndpoints(base) {
@@ -983,21 +988,22 @@ const liveTextRes = (body, ct) => new Response(body, {
 function serveLiveSource(routePath, url, ctx, base) {
   const items = ctx.liveSources || [];
   const mode = String(url.searchParams.get('mode') || '').toLowerCase() === 'full' ? 'full' : 'clean';
-  if (routePath === '/live.m3u') return liveTextRes(live.renderM3u(items, { mode }), 'application/vnd.apple.mpegurl; charset=utf-8');
-  if (routePath === '/live.txt') return liveTextRes(live.renderTxt(items, { mode }), 'text/plain; charset=utf-8');
-  if (routePath === '/live.json') return jsonRes(live.renderJson(items, base, { mode }));
+  const lo = liveGroupOpts(ctx);
+  if (routePath === '/live.m3u') return liveTextRes(live.renderM3u(items, Object.assign({ mode }, lo)), 'application/vnd.apple.mpegurl; charset=utf-8');
+  if (routePath === '/live.txt') return liveTextRes(live.renderTxt(items, Object.assign({ mode }, lo)), 'text/plain; charset=utf-8');
+  if (routePath === '/live.json') return jsonRes(live.renderJson(items, base, Object.assign({ mode }, lo)));
   const cm = /^\/live\/ch\/([A-Za-z0-9_]+)\.m3u$/.exec(routePath);
   if (cm) {
     const id = cm[1];
-    const chans = live.aggregate(items, mode);
+    const chans = live.aggregate(items, mode, lo);
     if (!chans.some(c => c.id === id)) return new Response('playlist not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-    return liveTextRes(live.renderM3u(items, { mode, channelId: id }), 'application/vnd.apple.mpegurl; charset=utf-8');
+    return liveTextRes(live.renderM3u(items, Object.assign({ mode, channelId: id }, lo)), 'application/vnd.apple.mpegurl; charset=utf-8');
   }
   const gm = /^\/live\/group\/([A-Za-z0-9_]+)\.m3u$/.exec(routePath);
   if (gm) {
     const key = gm[1];
-    if (!live.groups(items, mode).some(g => g.key === key)) return new Response('playlist not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-    return liveTextRes(live.renderM3u(items, { mode, groupKey: key }), 'application/vnd.apple.mpegurl; charset=utf-8');
+    if (!live.groups(items, mode, lo).some(g => g.key === key)) return new Response('playlist not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+    return liveTextRes(live.renderM3u(items, Object.assign({ mode, groupKey: key }, lo)), 'application/vnd.apple.mpegurl; charset=utf-8');
   }
   // 自定义直播分组订阅：持久化 /live/custom/<id>.m3u|txt，或即时 /live/custom.m3u|txt?groups=key1,key2
   const sm = /^\/live\/custom\/([A-Za-z0-9_]+)\.(m3u|txt)$/.exec(routePath);
@@ -1005,17 +1011,17 @@ function serveLiveSource(routePath, url, ctx, base) {
     const sub = (ctx.liveCustomSubs || []).find(x => x && x.id === sm[1]);
     if (!sub) return new Response('playlist not found', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     const fmt = sm[2].toLowerCase();
-    const body = live.renderCustom(items, Object.assign({}, sub, { format: fmt }), {});
+    const body = live.renderCustom(items, Object.assign({}, sub, { format: fmt }), lo);
     return liveTextRes(body, fmt === 'txt' ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl; charset=utf-8');
   }
   const qm = /^\/live\/custom\.(m3u|txt)$/.exec(routePath);
   if (qm) {
     const fmt = qm[1].toLowerCase();
-    const valid = new Set(live.groups(items, 'full').map(g => g.key));
+    const valid = new Set(live.groups(items, 'full', lo).map(g => g.key));
     const keys = String(url.searchParams.get('groups') || url.searchParams.get('group_keys') || url.searchParams.get('g') || '')
       .split(',').map(s => s.trim()).filter(k => valid.has(k));
     if (!keys.length) return errRes('缺少有效的 groups 分组参数', 400);
-    const body = live.renderCustom(items, { keys, format: fmt, mode }, {});
+    const body = live.renderCustom(items, { keys, format: fmt, mode }, lo);
     return liveTextRes(body, fmt === 'txt' ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl; charset=utf-8');
   }
   return null;
@@ -1043,20 +1049,21 @@ function serveLive(routePath, ctx) {
 // ---------------------------------------------------------------------------
 // 直播源管理（登录后）：添加网络 / 本地直播源、检测、刷新、删除
 // ---------------------------------------------------------------------------
-function customSubView(sub, base, items) {
+function customSubView(sub, base, items, opts) {
   return Object.assign({}, sub, {
     url: live.customSubUrl(sub, base),
     a4_url: live.customSubUrl(sub, base, true),
-    group_names: (live.groups(items || [], 'full').filter(g => (sub.keys || []).includes(g.key))).map(g => g.name),
+    group_names: (live.groups(items || [], 'full', opts).filter(g => (sub.keys || []).includes(g.key))).map(g => g.name),
   });
 }
 
 function liveStateRes(ctx, base, extra) {
   const items = ctx.liveSources || [];
+  const lo = liveGroupOpts(ctx);
   return jsonRes(Object.assign({
     ok: true, base, sources: live.listSummary(items), stats: live.stats(items),
-    groups: live.groups(items), endpoints: liveEndpoints(base), config: liveCfg(ctx),
-    custom_subs: (ctx.liveCustomSubs || []).map(s => customSubView(s, base, items)),
+    groups: live.groups(items, 'clean', lo), endpoints: liveEndpoints(base), config: liveCfg(ctx),
+    custom_subs: (ctx.liveCustomSubs || []).map(s => customSubView(s, base, items, lo)),
   }, extra || {}));
 }
 
@@ -1064,20 +1071,22 @@ function handleLiveList(ctx, base) { return liveStateRes(ctx, base); }
 
 function handleLiveCustomList(ctx, base) {
   const items = ctx.liveCustomSubs || [];
-  return jsonRes({ ok: true, items: items.map(s => customSubView(s, base, ctx.liveSources || [])), total: items.length });
+  const lo = liveGroupOpts(ctx);
+  return jsonRes({ ok: true, items: items.map(s => customSubView(s, base, ctx.liveSources || [], lo)), total: items.length });
 }
 
 async function handleLiveCustomSave(request, ctx, base) {
   const j = (await readJson(request)) || {};
+  const lo = liveGroupOpts(ctx);
   try {
-    const sub = live.normalizeCustomSub(j, ctx.liveSources || [], ctx.liveCustomSubs || []);
+    const sub = live.normalizeCustomSub(j, ctx.liveSources || [], ctx.liveCustomSubs || [], lo);
     const list = (ctx.liveCustomSubs || []).slice();
     const idx = list.findIndex(x => x.id === sub.id);
     if (idx >= 0) list[idx] = sub;
     else list.push(sub);
     ctx.liveCustomSubs = list;
     await ctx.store.put('live_custom_subs', list);
-    return jsonRes({ ok: true, subscription: customSubView(sub, base, ctx.liveSources || []), total: list.length });
+    return jsonRes({ ok: true, subscription: customSubView(sub, base, ctx.liveSources || [], lo), total: list.length });
   } catch (e) {
     return errRes(e && e.message ? e.message : String(e), 400);
   }
@@ -1115,6 +1124,11 @@ async function handleLiveConfig(request, ctx, base) {
     const v = Number(j.interval_seconds);
     if (!Number.isFinite(v) || v < 300 || v > 604800) return errRes('固定检测间隔需在 5 分钟 ~ 7 天之间', 400);
     cfg.interval_seconds = Math.round(v);
+  }
+  if (j.group_map !== undefined) {
+    const gm = String(j.group_map || '').replace(/\r/g, '');
+    if (gm.length > 4000) return errRes('分组映射规则过长（最多 4000 字符）', 400);
+    cfg.group_map = gm;
   }
   ctx.liveConfig = cfg;
   await ctx.store.put('live_config', cfg);

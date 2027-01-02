@@ -909,5 +909,46 @@ let pluginId = '';
   check('管理台内联脚本无语法错误（部署前必检）', scripts.length >= 2 && !err, err || ('scripts=' + scripts.length));
 }
 
+{
+  // 直播分组映射规则：按组名 / 频道关键字归并到既有分组
+  const e = makeEnv();
+  const ck = cookieFrom(await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const m3u = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="三网央卫视gslb1",CCTV-1综合',
+    'http://live.example.com/c1.m3u8',
+    '#EXTINF:-1 group-title="三网央卫视gslb1",浙江卫视',
+    'http://live.example.com/zj.m3u8',
+    '#EXTINF:-1 group-title="三网央卫视gslb1",未知频道',
+    'http://live.example.com/x.m3u8',
+    '#EXTINF:-1 group-title="其它组",体育频道',
+    'http://live.example.com/sp.m3u8',
+  ].join('\n');
+  const add = await call(e, '/live_sources', { method: 'POST', cookie: ck, body: { content: m3u, filename: 'sanwang.m3u', name: '三网央卫视.m3u' } });
+  check('分组映射测试：本地 m3u 导入成功', add.status === 200);
+  const before = await (await call(e, '/live.json')).json();
+  check('未配置映射时保留原始 group-title', (before.groups || []).some(g => g.name === '三网央卫视gslb1'));
+  const rules = '# 按频道关键字拆分后整组兜底\n三网央卫视gslb1|CCTV=央视\n三网央卫视gslb1|卫视=卫视\n三网央卫视gslb1=央视\n*|体育=体育';
+  const saved = await (await call(e, '/live_sources/config', { method: 'POST', cookie: ck, body: { group_map: rules } })).json();
+  check('保存分组映射规则成功并回显', saved.ok && saved.config.group_map === rules);
+  const lj = await (await call(e, '/live.json')).json();
+  const names = (lj.groups || []).map(g => g.name);
+  check('映射后原组名消失且归入央视/卫视/体育', !names.includes('三网央卫视gslb1') && !names.includes('其它组')
+    && names.includes('央视') && names.includes('卫视') && names.includes('体育'), JSON.stringify(names));
+  const chMap = Object.fromEntries((lj.channels || []).map(c => [c.name, c.group]));
+  check('按频道关键字分别归并到央视与卫视', chMap['CCTV-1综合'] === '央视' && chMap['浙江卫视'] === '卫视', JSON.stringify(chMap));
+  check('整组兜底与 * 通配均生效', chMap['未知频道'] === '央视' && chMap['体育频道'] === '体育', JSON.stringify(chMap));
+  const m3uOut = await (await call(e, '/live.m3u')).text();
+  check('M3U 订阅输出映射后的 group-title', m3uOut.includes('group-title="央视"') && m3uOut.includes('group-title="卫视"') && !m3uOut.includes('三网央卫视gslb1'));
+  const txtOut = await (await call(e, '/live.txt')).text();
+  check('TXT 订阅输出映射后的分组名', txtOut.includes('央视,#genre#') && txtOut.includes('卫视,#genre#') && !txtOut.includes('三网央卫视gslb1'));
+  const sub = await (await call(e, '/clean.json')).json();
+  check('点播订阅 lives 同步使用映射后的分组名', (sub.lives || []).some(l => l.name === '央视') && !(sub.lives || []).some(l => l.name === '三网央卫视gslb1'));
+  const page = await (await call(e, '/', { cookie: ck })).text();
+  check('管理台包含分组映射规则输入框且内联脚本无语法错误', page.includes('id="lvGroupMap"') && [...page.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].every(m => { try { new Function(m[1]); return true; } catch { return false; } }));
+  const bad = await call(e, '/live_sources/config', { method: 'POST', cookie: ck, body: { group_map: 'x'.repeat(4001) } });
+  check('超长分组映射规则被拒绝', bad.status === 400);
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

@@ -24,6 +24,36 @@ function cleanGroup(g) {
   const s = asStr(g).trim();
   return (s.slice(0, 40) || '直播');
 }
+
+// 分组映射规则：每行一条「源组名[|频道关键字]=目标组名」，支持 * 匹配任意源组名，按行顺序优先匹配
+export function parseGroupMap(raw) {
+  const out = [];
+  for (const line of asStr(raw).split(/\r?\n/)) {
+    const ln = line.trim();
+    if (!ln || ln.startsWith('#')) continue;
+    const i = ln.indexOf('=');
+    if (i <= 0) continue;
+    const left = ln.slice(0, i).trim();
+    const to = cleanGroup(ln.slice(i + 1).trim());
+    if (!to) continue;
+    const parts = left.split('|');
+    const fromRaw = parts[0].trim();
+    const from = fromRaw === '*' ? '*' : cleanGroup(fromRaw);
+    const kw = (parts[1] || '').trim().toLowerCase();
+    out.push({ from, kw, to });
+  }
+  return out;
+}
+
+export function mapGroup(group, channelName, rules) {
+  const g = cleanGroup(group), nm = asStr(channelName).trim().toLowerCase();
+  for (const r of (rules || [])) {
+    if (r.from !== '*' && r.from !== g) continue;
+    if (r.kw && !nm.includes(r.kw)) continue;
+    return r.to;
+  }
+  return g;
+}
 function cleanLogo(u) {
   const s = asStr(u).trim();
   return /^https?:\/\//i.test(s) ? s : '';
@@ -218,7 +248,8 @@ export function addLiveText(items, text, opts = {}) {
 }
 
 // ---------------- 聚合（按频道多源） ----------------
-export function aggregate(items, mode = 'clean') {
+export function aggregate(items, mode = 'clean', opts = {}) {
+  const rules = parseGroupMap(opts && opts.group_map);
   const merged = new Map();
   const order = [];
   for (const it of (items || [])) {
@@ -230,7 +261,7 @@ export function aggregate(items, mode = 'clean') {
       const key = normChannelName(name);
       let rec = merged.get(key);
       if (!rec) {
-        rec = { id: hashId('lc_', key, 10), name, group: cleanGroup(ch.group), logo: ch.logo || '', streams: [], sources: [] };
+        rec = { id: hashId('lc_', key, 10), name, group: mapGroup(ch.group, name, rules), logo: ch.logo || '', streams: [], sources: [] };
         merged.set(key, rec);
         order.push(key);
       }
@@ -259,9 +290,9 @@ export function aggregate(items, mode = 'clean') {
 
 export function groupKey(group) { return hashId('lg_', cleanGroup(group), 8); }
 
-export function groups(items, mode = 'clean') {
+export function groups(items, mode = 'clean', opts = {}) {
   const map = new Map();
-  for (const ch of aggregate(items, mode)) {
+  for (const ch of aggregate(items, mode, opts)) {
     const g = ch.group || '直播';
     let rec = map.get(g);
     if (!rec) { rec = { key: groupKey(g), name: g, count: 0, channels: 0 }; map.set(g, rec); }
@@ -276,7 +307,7 @@ const m3uEsc = s => asStr(s).replace(/"/g, "'").replace(/[\r\n]/g, ' ');
 
 export function renderM3u(items, opts = {}) {
   const mode = opts.mode || 'clean';
-  let chans = aggregate(items, mode);
+  let chans = aggregate(items, mode, opts);
   if (Array.isArray(opts.groupKeys)) {
     const set = new Set(opts.groupKeys);
     chans = chans.filter(c => set.has(groupKey(c.group || '直播')));
@@ -296,7 +327,7 @@ export function renderM3u(items, opts = {}) {
 }
 
 export function renderTxt(items, opts = {}) {
-  let chans = aggregate(items, opts.mode || 'clean');
+  let chans = aggregate(items, opts.mode || 'clean', opts);
   if (Array.isArray(opts.groupKeys)) {
     const set = new Set(opts.groupKeys);
     chans = chans.filter(c => set.has(groupKey(c.group || '直播')));
@@ -320,8 +351,8 @@ export function renderTxt(items, opts = {}) {
 export function renderJson(items, base, opts = {}) {
   const b = asStr(base).replace(/\/+$/, '');
   const mode = opts.mode || 'clean';
-  const chans = aggregate(items, mode);
-  const gs = groups(items, mode);
+  const chans = aggregate(items, mode, opts);
+  const gs = groups(items, mode, opts);
   return {
     version: 1, updated_at: nowSec(), base: b, mode,
     stats: stats(items),
@@ -339,10 +370,10 @@ export function renderJson(items, base, opts = {}) {
 }
 
 // 自定义直播分组订阅：规范化配置与渲染
-export function normalizeCustomSub(raw, items, existing) {
+export function normalizeCustomSub(raw, items, existing, opts = {}) {
   const r = raw && typeof raw === 'object' ? raw : {};
   const name = cleanName(r.name, '自定义直播订阅');
-  const valid = new Set(groups(items, 'full').map(g => g.key));
+  const valid = new Set(groups(items, 'full', opts).map(g => g.key));
   const keys = [];
   for (const k of (Array.isArray(r.keys) ? r.keys : String(r.keys || '').split(','))) {
     const key = asStr(k).trim();
@@ -366,7 +397,7 @@ export function customSubUrl(sub, base, a4 = false) {
 }
 
 export function renderCustom(items, sub, opts = {}) {
-  const o = { mode: sub.mode || 'clean', groupKeys: sub.keys || [] };
+  const o = Object.assign({}, opts, { mode: sub.mode || 'clean', groupKeys: sub.keys || [] });
   return sub.format === 'txt' ? renderTxt(items, o) : renderM3u(items, o);
 }
 
@@ -374,7 +405,7 @@ export function renderCustom(items, sub, opts = {}) {
 export function tvboxLives(items, base, opts = {}) {
   const b = asStr(base).replace(/\/+$/, '');
   const prefix = opts.a4 ? '/a4' : '';
-  return groups(items, opts.mode || 'clean').map(g => ({
+  return groups(items, opts.mode || 'clean', opts).map(g => ({
     name: g.name, type: 0, url: b + prefix + '/live/group/' + g.key + '.m3u', playerType: 1, group: g.name,
   }));
 }
