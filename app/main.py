@@ -3813,6 +3813,8 @@ def tvbox_config(mode="clean", include_ids=None, title=None, spider=None, api_on
             sites = [x for x in sites if id(x) not in drop_ids]
             log("tvbox_config: dropped %d client site(s) not available in %s"
                 % (dropped_clients, "their per-site jar" if box else _jar_name(spider)))
+    # 屏蔽含「咪咕」的直播分组与外置直播清单（含名称或地址命中，无法观看）
+    lives = [x for x in lives if not live_mod.is_blocked_channel(x.get("name"), "", x.get("url"))]
     # 直播源（网络 / 本地 IPTV 列表）按频道聚合后整合进订阅 lives（自定义订阅只输出勾选的站源，不含直播源）
     if not include_ids:
         try:

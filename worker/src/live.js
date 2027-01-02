@@ -7,6 +7,12 @@ export const MAX_STREAMS_PER_SOURCE = 6000;
 const SCHEME_RE = /^(?:https?|rtmp|rtsp|rtp|udp|mitv):\/\//i;
 const HTTP_RE = /^https?:\/\//i;
 const DEFAULT_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 TVBoxLive/1.0';
+// 永久屏蔽无法观看的频道关键字（匹配频道名或分组名，解析与聚合两处生效）
+const BLOCKED_CHANNEL_KEYWORDS = ['咪咕'];
+function isBlockedChannel(name, group) {
+  const s = asStr(name) + ' ' + asStr(group);
+  return BLOCKED_CHANNEL_KEYWORDS.some(k => s.includes(k));
+}
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 const asStr = v => (v == null ? '' : String(v));
@@ -109,6 +115,7 @@ export function parseLiveText(text, filename = 'live.m3u') {
     if (!url || !SCHEME_RE.test(url)) return;
     const nm = cleanName(name);
     const grp = cleanGroup(group);
+    if (isBlockedChannel(nm, grp)) return;
     const lg = cleanLogo(logo);
     const key = normChannelName(nm);
     let ch = map.get(key);
@@ -257,6 +264,7 @@ export function aggregate(items, mode = 'clean', opts = {}) {
     for (const ch of (it.channels || [])) {
       const name = ch.name || '';
       if (!name) continue;
+      if (isBlockedChannel(name, ch.group)) continue;
       if (mode === 'clean' && isAdultName(name + ' ' + (ch.group || ''))) continue;
       const key = normChannelName(name);
       let rec = merged.get(key);

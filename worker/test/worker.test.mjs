@@ -950,5 +950,46 @@ let pluginId = '';
   check('超长分组映射规则被拒绝', bad.status === 400);
 }
 
+{
+  // 含「咪咕」的频道在导入、聚合、订阅输出中自动删除（频道名或分组名命中，clean/full 均生效）
+  const e = makeEnv();
+  const ck = cookieFrom(await call(e, '/api/auth/login', { method: 'POST', body: { password: 'init-pass-123' } }));
+  const m3u = [
+    '#EXTM3U',
+    '#EXTINF:-1 group-title="央视",CCTV-1综合',
+    'http://live.example.com/c1.m3u8',
+    '#EXTINF:-1 group-title="央视",咪咕体育',
+    'http://live.example.com/migu1.m3u8',
+    '#EXTINF:-1 group-title="咪咕专区",CCTV-5体育',
+    'http://live.example.com/migu2.m3u8',
+    '#EXTINF:-1 group-title="卫视",湖南卫视',
+    'http://live.example.com/hn.m3u8',
+  ].join('\n');
+  const add = await call(e, '/live_sources', { method: 'POST', cookie: ck, body: { content: m3u, filename: 'filter.m3u', name: '过滤测试源.m3u' } });
+  check('咪咕过滤测试：导入成功', add.status === 200);
+  const ls = await (await call(e, '/live_sources', { cookie: ck })).json();
+  const im = (ls.sources || []).find(x => x.name === '过滤测试源.m3u');
+  check('解析阶段即剔除含咪咕的频道（频道名与分组名）', im && (im.channels || []).length === 2
+    && !(im.channels || []).some(c => (c.name + ' ' + (c.group || '')).includes('咪咕')), JSON.stringify((im.channels || []).map(c => c.name)));
+  const lj = await (await call(e, '/live.json')).json();
+  check('live.json 聚合结果不含咪咕', !JSON.stringify(lj).includes('咪咕'));
+  const ljFull = await (await call(e, '/live.json?mode=full')).json();
+  check('full 模式同样不含咪咕', !JSON.stringify(ljFull).includes('咪咕'));
+  for (const ep of ['/live.m3u', '/live.txt', '/clean.json', '/a4/full.json']) {
+    const t = await (await call(e, ep)).text();
+    check(ep + ' 订阅输出不含咪咕', !t.includes('咪咕'));
+  }
+  // 兜底：已存在于源数据中的咪咕频道也会被聚合层过滤
+  await e.KV.put('live_sources', JSON.stringify([{
+    id: 'ls_stale', name: '旧源', channels: [
+      { id: 'lc_old1', name: '咪咕CCTV-5', group: '央视', streams: [{ url: 'http://live.example.com/old1.m3u8', status: 'ok' }] },
+      { id: 'lc_old2', name: 'CCTV-1综合', group: '央视', streams: [{ url: 'http://live.example.com/old2.m3u8', status: 'ok' }] },
+    ],
+  }]));
+  const stale = await (await call(e, '/live.json')).json();
+  check('已有源数据中的咪咕频道也被聚合层过滤', !JSON.stringify(stale).includes('咪咕')
+    && (stale.channels || []).some(c => c.name === 'CCTV-1综合'));
+}
+
 console.log('\n== RESULT: ' + (FAILS.length ? 'FAILED: ' + FAILS.join(' | ') : 'ALL PASS (' + PASS + ' checks)') + ' ==');
 process.exit(FAILS.length ? 1 : 0);

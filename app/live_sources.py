@@ -32,6 +32,14 @@ URL_SCHEMES = ("http://", "https://")
 MAX_TEXT_BYTES = 8 * 1024 * 1024
 MAX_STREAMS_PER_SOURCE = 6000
 
+# 永久屏蔽无法观看的频道关键字（匹配频道名或分组名，解析与聚合两处生效）
+BLOCKED_CHANNEL_KEYWORDS = ("咪咕",)
+
+
+def is_blocked_channel(name, group="", url=""):
+    text = " ".join(str(x or "") for x in (name, group, url))
+    return any(k in text for k in BLOCKED_CHANNEL_KEYWORDS)
+
 # 频道名归一：去空白 / 括号修饰 / 画质后缀，用于跨源合并同名频道
 _QUALITY_RE = re.compile(r"[\s\-_·|｜:：,，.。/\\()（）\[\]【】]+|"
                          r"(?:超高清|超清|高清|标清|蓝光|原画|测试|备用|主线路|备用线路|\bhdr\b|\bhd\b|\bsd\b|\bfhd\b|\buhd\b|\b4k\b|\b8k\b|\b1080[pi]\b|\b720[pi]\b|\b480p\b)$", re.I)
@@ -319,6 +327,8 @@ class LiveSources(object):
             if not url or not SCHEME_RE.match(url):
                 return
             group = _clean_group(group)
+            if is_blocked_channel(name, group):
+                return
             key = norm_channel_name(name)
             ch = channels.get(key)
             if ch is None:
@@ -745,6 +755,8 @@ class LiveSources(object):
             for ch in it.get("channels") or []:
                 name = ch.get("name") or ""
                 if not name:
+                    continue
+                if is_blocked_channel(name, ch.get("group")):
                     continue
                 if mode == "clean" and self.is_adult(name + " " + (ch.get("group") or "")):
                     continue
